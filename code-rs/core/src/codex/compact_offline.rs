@@ -2,7 +2,8 @@
 use billion_context::{Boundary, CharsAsTokens, CompressRequest, Config, Message};
 use billion_context::{RenderStrategy, RequestedRange, Role, Session as Kernel, TurnInput};
 use code_protocol::models::{ContentItem, ResponseItem};
-use code_protocol::protocol::{CompactedItem, ErrorEvent, EventMsg, RolloutItem};
+use crate::protocol::{ErrorEvent, EventMsg};
+use code_protocol::protocol::{CompactedItem, RolloutItem};
 
 const KEEP_RECENT: usize = 12;
 const MIN_FOLD_BYTES: usize = 5_000;
