@@ -287,6 +287,7 @@ impl RmcpClient {
 
         let client_info = convert_to_rmcp::<_, InitializeRequestParam>(params.clone())?;
         let client_handler = LoggingClientHandler::new(client_info, send_elicitation);
+        let is_stdio = matches!(&transport, PendingTransport::ChildProcess(_));
         let service_future = match transport {
             PendingTransport::ChildProcess(transport) => {
                 service::serve_client(client_handler.clone(), transport).boxed()
@@ -314,11 +315,12 @@ impl RmcpClient {
             .ok_or_else(|| anyhow!("handshake succeeded but server info was missing"))?;
         let initialize_result: InitializeResult = convert_to_mcp(initialize_result_rmcp)?;
 
+        validate_server_protocol(&initialize_result.protocol_version, is_stdio)?;
         if initialize_result.protocol_version != MCP_SCHEMA_VERSION {
-            let reported_version = initialize_result.protocol_version.clone();
-            return Err(anyhow!(
-                "MCP server reported protocol version {reported_version}, but this client expects {MCP_SCHEMA_VERSION}. Update either side so both speak the same schema."
-            ));
+            info!(
+                protocol_version = %initialize_result.protocol_version,
+                "negotiated an older supported MCP stdio protocol"
+            );
         }
 
         {
@@ -418,10 +420,34 @@ impl RmcpClient {
     }
 }
 
+// These versions share the JSON-RPC stdio handshake and the request/result
+// schemas supported by this client. Streamable HTTP has transport-specific
+// negotiation rules; retain its existing version requirement.
+const LEGACY_STDIO_SCHEMA_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26"];
+
+fn validate_server_protocol(reported_version: &str, is_stdio: bool) -> Result<()> {
+    if reported_version == MCP_SCHEMA_VERSION
+        || (is_stdio && LEGACY_STDIO_SCHEMA_VERSIONS.contains(&reported_version))
+    {
+        return Ok(());
+    }
+
+    let mut expected = MCP_SCHEMA_VERSION.to_owned();
+    if is_stdio {
+        for version in LEGACY_STDIO_SCHEMA_VERSIONS {
+            expected.push_str(", ");
+            expected.push_str(version);
+        }
+    }
+    Err(anyhow!(
+        "MCP server reported unsupported protocol version {reported_version}; supported versions for this transport: {expected}."
+    ))
+}
+
 fn handshake_failed_error(err: impl Into<anyhow::Error>) -> anyhow::Error {
     let err = err.into();
     anyhow!(
-        "handshaking with MCP server failed: {err} (this client supports MCP schema version {MCP_SCHEMA_VERSION})"
+        "handshaking with MCP server failed: {err} (this client requests MCP schema version {MCP_SCHEMA_VERSION})"
     )
 }
 
@@ -445,6 +471,26 @@ mod tests {
             "MCP_SCHEMA_VERSION should be in YYYY-MM-DD format"
         );
         assert!(parts.iter().all(|segment| !segment.trim().is_empty()));
+    }
+
+    #[test]
+    fn stdio_accepts_legacy_studio_and_current_protocols() {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18"] {
+            assert!(validate_server_protocol(version, true).is_ok(), "{version}");
+        }
+    }
+
+    #[test]
+    fn stdio_rejects_an_unknown_protocol() {
+        let err = validate_server_protocol("9999-12-31", true).unwrap_err();
+        assert!(err.to_string().contains("9999-12-31"));
+    }
+
+    #[test]
+    fn streamable_http_keeps_its_existing_version_requirement() {
+        assert!(validate_server_protocol(MCP_SCHEMA_VERSION, false).is_ok());
+        assert!(validate_server_protocol("2024-11-05", false).is_err());
+        assert!(validate_server_protocol("2025-03-26", false).is_err());
     }
 
     #[test]
