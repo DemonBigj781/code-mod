@@ -19,7 +19,7 @@ bash "$run_script" cargo --config "$patch_config" test \
     --test conversation_identity --test session_history_native --test agent_tool_contract --test operator_tools \
     --test session_background_isolation --test agent_completion_wake --no-default-features \
     --features "$core_features" --release -- --test-threads=1
-for test_filter in tab_isolation session_history_worker fallback_memory_watchdog ssh_registry operator_tool agent_; do
+for test_filter in tab_isolation session_history_worker fallback_memory_watchdog ssh_registry operator_tool agent_ compact_offline compaction_order checked_in_codex_schema_matches_generated; do
     bash "$run_script" cargo --config "$patch_config" test \
         --manifest-path "$PWD/Cargo.toml" --locked -j"$build_jobs" -p code-core --lib \
         --no-default-features --features "$core_features" --release \
@@ -28,7 +28,7 @@ done
 bash "$run_script" cargo --config "$patch_config" test \
     --manifest-path "$PWD/Cargo.toml" --locked -j"$build_jobs" -p code-session-history --lib \
     --features code-session-history/cosmopolitan-ape --release -- --test-threads=1
-for test_filter in tab_isolation ssh_ operator_tool agent_shortlist settings; do
+for test_filter in tab_isolation ssh_ operator_tool agent_shortlist settings compaction_order; do
     bash "$run_script" cargo --config "$patch_config" test \
         --manifest-path "$PWD/Cargo.toml" --locked -j"$build_jobs" -p code-tui --lib \
         --no-default-features --features "$tui_features" --release \

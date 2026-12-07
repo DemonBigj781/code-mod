@@ -70,6 +70,8 @@ class CommandTests(unittest.TestCase):
             workspace,
         )
         self.assertIn("--locked", script)
+        self.assertEqual(packages["billion-context"], source_packages["billion-context"])
+        self.assertIn("billion-context", packages["code-core"]["dependencies"])
         self.assertEqual(packages["libc"]["version"], "0.2.189")
         self.assertNotIn("source", packages["libc"])
         self.assertEqual(packages["errno"]["version"], "0.3.14")
