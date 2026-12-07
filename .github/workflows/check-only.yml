@@ -41,17 +41,47 @@ jobs:
             echo 'SCCACHE_IDLE_TIMEOUT=1800'
             echo 'SCCACHE_CACHE_SIZE=10G'
           } >> "$GITHUB_ENV"
-      - name: Check product targets
+      - name: Check core targets
         working-directory: code-rs
         shell: bash
         run: |
           set -euo pipefail
           jobs=$(getconf _NPROCESSORS_ONLN)
           cargo +1.93.0 check --locked -p code-core --all-targets -j"$jobs"
+      - name: Check core targets with browser automation
+        working-directory: code-rs
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(getconf _NPROCESSORS_ONLN)
           cargo +1.93.0 check --locked -p code-core --all-targets --features browser-automation -j"$jobs"
+      - name: Check Rustwright MCP targets
+        working-directory: code-rs
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(getconf _NPROCESSORS_ONLN)
           cargo +1.93.0 check --locked -p code-rustwright-mcp --all-targets -j"$jobs"
+      - name: Check TUI targets
+        working-directory: code-rs
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(getconf _NPROCESSORS_ONLN)
           cargo +1.93.0 check --locked -p code-tui --all-targets --no-default-features --features code-fork -j"$jobs"
+      - name: Check CLI targets
+        working-directory: code-rs
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(getconf _NPROCESSORS_ONLN)
           cargo +1.93.0 check --locked -p code-cli --all-targets --no-default-features --features debug-logs -j"$jobs"
+      - name: Check image, session history, and Git tooling targets
+        working-directory: code-rs
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs=$(getconf _NPROCESSORS_ONLN)
           cargo +1.93.0 check --locked -p codex-utils-image -p code-session-history -p code-git-tooling --all-targets -j"$jobs"
       - name: Check agent tool schema tests compile
         shell: bash
