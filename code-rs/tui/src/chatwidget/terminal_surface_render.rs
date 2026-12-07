@@ -307,10 +307,29 @@ impl ChatWidget<'_> {
         // Without a background fill, some terminals blend with prior frame
         // contents, which is especially noticeable on dark themes as dark
         // "caps" at the edges. Match the app background for consistency.
-        let status_block = Block::default()
+        let mut status_block = Block::default()
             .borders(Borders::ALL)
             .border_style(crate::colors::style_border())
             .style(crate::colors::style_on_background());
+        if header_cfg.show_top_line
+            && !self.test_mode
+            && self.config.demo_developer_message.is_none()
+            && !crate::tui_env::force_minimal_header()
+            && padded_area.width >= 24
+        {
+            let (device, reschedule) = super::terminal_surface_header::device_status::sample();
+            if let Some(delay) = reschedule {
+                self.app_event_tx.send(AppEvent::ScheduleFrameIn(delay));
+            }
+            let clock = chrono::Local::now().format("%-I:%M %p").to_string();
+            let available = padded_area.width.saturating_sub(4) as usize;
+            if let Some(label) = device.label(&clock, available) {
+                status_block = status_block.title(
+                    Line::styled(format!(" {label} "), crate::colors::style_text_dim())
+                        .alignment(ratatui::layout::Alignment::Right),
+                );
+            }
+        }
         let inner_area = status_block.inner(padded_area);
         let padded_inner = inner_area.inner(crate::ui_consts::HORIZONTAL_PAD);
         let inner_width = padded_inner.width as usize;

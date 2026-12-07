@@ -49,6 +49,7 @@ pub(super) struct DynamicHeaderLayoutInput<'a> {
 }
 
 mod click_regions;
+pub(super) mod device_status;
 mod layout;
 mod template;
 
