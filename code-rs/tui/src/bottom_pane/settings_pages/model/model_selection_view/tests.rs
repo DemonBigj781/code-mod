@@ -162,8 +162,16 @@ fn get_entry_line_accounts_for_header_and_fast_block() {
     assert_eq!(view.data.entry_line(1), 11);
     assert_eq!(view.data.entry_line(2), 12);
     assert_eq!(view.data.entry_line(3), 13);
-    assert_eq!(view.data.entry_line(4), 17);
-    assert_eq!(view.data.entry_line(5), 20);
+    let order = view.data.compaction_order_entry_index().expect("compaction order row");
+    assert_eq!(view.data.entry_at(order), Some(EntryKind::CompactionOrder));
+    assert_eq!(view.data.entry_line(order), 14);
+    let entries = view.data.entries();
+    let preset = entries.iter().position(|entry| matches!(entry, EntryKind::Preset(_)))
+        .expect("model preset row");
+    let add_provider = entries.iter().position(|entry| *entry == EntryKind::AddDirectProvider)
+        .expect("add provider row");
+    assert_eq!(view.data.entry_line(preset), 18);
+    assert_eq!(view.data.entry_line(add_provider), 21);
 }
 
 #[test]
@@ -229,7 +237,12 @@ fn selecting_preset_updates_local_current_model_state() {
         AppEventSender::new(tx),
     );
 
-    view.select_item(4);
+    let preset = view.data.entries().iter().position(|entry| {
+        matches!(entry, EntryKind::Preset(index)
+            if view.data.flat_presets[*index].model == "gpt-5.3-codex"
+                && view.data.flat_presets[*index].effort == ReasoningEffort::High)
+    }).expect("high-effort GPT-5.3 preset");
+    view.select_item(preset);
 
     assert_eq!(view.data.current.current_model, "gpt-5.3-codex");
     assert_eq!(view.data.current.current_effort, ReasoningEffort::High);
@@ -308,7 +321,10 @@ fn hit_testing_tracks_visible_scroll_slice() {
     let area = Rect::new(0, 0, 60, 12);
     let mut buf = Buffer::empty(area);
 
-    view.scroll_offset = view.selected_body_line(2);
+    let context_window = view.data.context_window_entry_index().expect("context window row");
+    let auto_compact = view.data.auto_compact_entry_index().expect("auto-compact row");
+    let order = view.data.compaction_order_entry_index().expect("compaction order row");
+    view.scroll_offset = view.selected_body_line(context_window);
     view.content_only().render(area, &mut buf);
     let layout = view
         .page()
@@ -317,12 +333,13 @@ fn hit_testing_tracks_visible_scroll_slice() {
 
     let x = layout.body.x.saturating_add(2);
     let y0 = layout.body.y;
-    assert_eq!(view.hit_test_in_body(layout.body, x, y0), Some(2));
+    assert_eq!(view.hit_test_in_body(layout.body, x, y0), Some(context_window));
     assert_eq!(
         view.hit_test_in_body(layout.body, x, y0.saturating_add(1)),
-        Some(3)
+        Some(auto_compact)
     );
-    assert_eq!(view.hit_test_in_body(layout.body, x, y0.saturating_add(2)), None);
+    assert_eq!(view.hit_test_in_body(layout.body, x, y0.saturating_add(2)), Some(order));
+    assert_eq!(view.hit_test_in_body(layout.body, x, y0.saturating_add(3)), None);
 }
 
 #[test]
@@ -706,12 +723,11 @@ fn direct_provider_endpoint_equal_model_ids_emit_provider_qualified_events() {
         })
         .collect();
     assert_eq!(
-        direct_entries,
-        vec![
-            (3, "direct-company-a".to_owned()),
-            (4, "direct-company-b".to_owned()),
-        ],
+        direct_entries.iter().map(|(_, provider)| provider.as_str()).collect::<Vec<_>>(),
+        vec!["direct-company-a", "direct-company-b"],
     );
+    let order = view.data.compaction_order_entry_index().expect("compaction order row");
+    assert!(direct_entries.iter().all(|(index, _)| *index > order));
 
     for (entry_index, _) in &direct_entries {
         view.select_item(*entry_index);
