@@ -104,8 +104,27 @@ jobs:
           CARGO_TARGET_DIR="$RUNNER_TEMP/code-agent-contract-target" CARGO_BUILD_JOBS="$jobs" cargo +1.93.0 test --locked --manifest-path scripts/agent-contract-check/Cargo.toml -j"$jobs" -- --test-threads=1
       - name: Build and test the source runtime
         run: sh scripts/build-cosmopolitan-runtime.sh
-      - name: Test Cosmopolitan APE feature contracts
-        run: sh scripts/test-cosmopolitan-code.sh
+      - name: Prepare the Cosmopolitan APE test workspace
+        run: sh scripts/test-cosmopolitan-code.sh prepare
+      - name: Check APE TLS backends
+        run: sh scripts/test-cosmopolitan-code.sh tls
+      - name: Test APE keyring
+        run: sh scripts/test-cosmopolitan-code.sh keyring
+      - name: Test APE core integration
+        run: sh scripts/test-cosmopolitan-code.sh core-integration
+      - name: Test APE core features
+        run: sh scripts/test-cosmopolitan-code.sh core
+      - name: Test APE offline compaction and config
+        run: sh scripts/test-cosmopolitan-code.sh compaction
+      - name: Test APE session history
+        run: sh scripts/test-cosmopolitan-code.sh session-history
+      - name: Test APE TUI features
+        run: sh scripts/test-cosmopolitan-code.sh tui
+      - name: Test APE TUI compaction setting
+        run: sh scripts/test-cosmopolitan-code.sh tui-compaction
+      - name: Clean up the Cosmopolitan APE test workspace
+        if: always()
+        run: sh scripts/test-cosmopolitan-code.sh cleanup
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: cosmopolitan-runtime-probe
