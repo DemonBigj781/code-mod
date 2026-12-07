@@ -116,6 +116,11 @@ impl ChatWidget<'_> {
     pub(crate) fn apply_reloaded_config_keep_settings_state(&mut self, config: code_core::config::Config) {
         crate::icons::set_icon_mode(config.tui.effective_icon_mode());
         self.config = config;
+        let order = self.config.compaction_order;
+        if let Some(overlay) = self.settings.overlay.as_mut() {
+            overlay.update_compaction_order(order);
+        }
+        self.bottom_pane.update_compaction_order(order);
         self.plugins_set_sources_snapshot(self.config.plugins.clone());
         self.apps_set_sources_snapshot(self.config.active_profile.clone(), self.config.apps_sources.clone());
         self.refresh_settings_overview_rows();

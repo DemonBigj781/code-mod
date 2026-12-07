@@ -467,6 +467,7 @@ impl Runner<'_> {
             base_instructions,
             skills: tokio::sync::RwLock::new(session_skills),
             demo_developer_message,
+            compaction_order: config.compaction_order,
             compact_prompt_override: config.compact_prompt_override.clone(),
             approval_policy,
             sandbox_policy,

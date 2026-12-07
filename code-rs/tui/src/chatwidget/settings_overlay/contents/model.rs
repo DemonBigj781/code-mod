@@ -11,6 +11,10 @@ impl ModelSettingsContent {
         Self { view }
     }
 
+    pub(crate) fn update_compaction_order(&mut self, order: code_core::config::CompactionOrder) {
+        self.view.update_compaction_order(order);
+    }
+
     pub(crate) fn update_presets(&mut self, presets: Vec<ModelPreset>) {
         self.view.update_presets(presets);
     }

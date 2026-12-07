@@ -533,6 +533,7 @@ pub(crate) struct Session {
     /// without requiring a full session reconfigure.
     pub(super) skills: tokio::sync::RwLock<Vec<crate::skills::model::SkillMetadata>>,
     pub(super) demo_developer_message: Option<String>,
+    pub(super) compaction_order: crate::config::CompactionOrder,
     pub(super) compact_prompt_override: Option<String>,
     pub(super) approval_policy: AskForApproval,
     pub(super) sandbox_policy: SandboxPolicy,

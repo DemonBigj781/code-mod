@@ -18,6 +18,7 @@ impl ChatWidget<'_> {
                     current_context_mode: this.config.context_mode,
                     current_context_window: this.config.model_context_window,
                     current_auto_compact_token_limit: this.config.model_auto_compact_token_limit,
+                    compaction_order: this.config.compaction_order,
                     use_chat_model: false,
                     direct_provider_catalogs,
                     target: ModelSelectionTarget::Session,

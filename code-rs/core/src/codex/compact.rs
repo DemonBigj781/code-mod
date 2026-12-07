@@ -86,8 +86,8 @@ pub(super) fn emit_compaction_telemetry(
 /// fall back locally, but that transition is reported separately by
 /// `compact_remote` with the original error preserved.
 pub(super) fn should_use_remote_compact_task(session: &Session) -> bool {
-    session
-        .client
+    session.compaction_order == crate::config::CompactionOrder::NetworkFirst
+        && session.client
         .get_auth_manager()
         .and_then(|manager| manager.auth())
         .is_some_and(|auth| auth.mode.is_chatgpt())
@@ -198,6 +198,9 @@ pub(super) async fn run_inline_auto_compact_task(
     turn_context: Arc<TurnContext>,
 ) -> Vec<ResponseItem> {
     let sub_id = sess.next_internal_sub_id();
+    if sess.compaction_order == crate::config::CompactionOrder::LocalFirst {
+        return super::compact_offline::run(&sess, &sub_id).await;
+    }
     let prompt_text = resolve_compact_prompt_text(turn_context.compact_prompt_override.as_deref());
     let input = vec![InputItem::Text { text: prompt_text.clone() }];
     run_compact_task_inner_inline(sess, turn_context, sub_id, input).await
@@ -211,7 +214,12 @@ pub(super) async fn run_compact_task(
 ) {
     let start_event = sess.make_event(&sub_id, EventMsg::TaskStarted);
     sess.send_event(start_event).await;
-    let compaction_result = if should_use_remote_compact_task(&sess) {
+    let compaction_result = if sess.compaction_order == crate::config::CompactionOrder::LocalFirst {
+        super::compact_offline::run(&sess, &sub_id).await;
+        sess.revoke_deno_turn_permissions().await;
+        sess.remove_task(&sub_id);
+        Ok(())
+    } else if should_use_remote_compact_task(&sess) {
         compact_remote::run_remote_compact_task(
             Arc::clone(&sess),
             Arc::clone(&turn_context),

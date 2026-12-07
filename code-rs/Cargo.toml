@@ -80,6 +80,8 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+billion-context = { git = "https://github.com/MoRanYue/billion-context-rs", rev = "45af6fa27f44dd5f4fb4cbbe02d66910fa50e059", default-features = false }
+
 # Internal
 code-ansi-escape = { path = "ansi-escape" }
 code-app-server = { path = "app-server" }

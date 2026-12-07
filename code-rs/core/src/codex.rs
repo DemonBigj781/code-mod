@@ -82,6 +82,7 @@ use chrono::Local;
 use chrono::Utc;
 
 pub mod compact;
+mod compact_offline;
 pub mod compact_remote;
 pub(crate) mod agent_tool_call;
 pub(crate) mod operator_tools;

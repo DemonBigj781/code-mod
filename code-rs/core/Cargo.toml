@@ -17,6 +17,7 @@ cosmopolitan-ape = ["dep:zstd", "zstd/no_asm", "code-keyring-store/cosmopolitan-
 managed-network-proxy = ["dep:code-network-proxy"]
 
 [dependencies]
+billion-context = { workspace = true }
 anyhow = { workspace = true }
 askama = { workspace = true }
 async-channel = { workspace = true }

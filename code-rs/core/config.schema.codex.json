@@ -682,6 +682,14 @@
       ],
       "type": "string"
     },
+    "CompactionOrder": {
+      "description": "Selects which backend is tried first for conversation compaction.",
+      "enum": [
+        "local_first",
+        "network_first"
+      ],
+      "type": "string"
+    },
     "ConfigProfile": {
       "description": "Collection of common configuration options that a user can define as a unit in `config.toml`.",
       "properties": {
@@ -3634,6 +3642,15 @@
     "compact_prompt_override": {
       "description": "Optional override string for the compaction prompt.",
       "type": "string"
+    },
+    "compaction_order": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CompactionOrder"
+        }
+      ],
+      "default": "network_first",
+      "description": "Preferred backend for conversation compaction."
     },
     "confirm_guard": {
       "$ref": "#/definitions/ConfirmGuardConfig"

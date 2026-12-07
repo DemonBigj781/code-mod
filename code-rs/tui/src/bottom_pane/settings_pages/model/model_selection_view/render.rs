@@ -206,6 +206,18 @@ impl ModelSelectionView {
             ])],
         ));
 
+        if let Some(index) = self.data.compaction_order_entry_index() {
+            let selected = self.selected_index == index;
+            let label = match self.data.current.compaction_order {
+                code_core::config::CompactionOrder::LocalFirst => "Local first",
+                code_core::config::CompactionOrder::NetworkFirst => "Network first",
+            };
+            lines.push(SelectableLineRun::selectable(index, vec![Line::from(vec![
+                Span::styled(crate::icons::selection_prefix(selected), Self::highlighted(Style::new(), selected)),
+                Span::styled(format!("Compaction order: {label}"), Self::highlighted(Style::new().fg(colors::text()), selected)),
+            ])]));
+        }
+
         if !context_available {
             lines.push(SelectableLineRun::plain(vec![Line::from(vec![Span::styled(
                 "Unavailable for this model. Saved settings apply automatically on supported models.",

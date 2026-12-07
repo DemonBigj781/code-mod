@@ -78,6 +78,10 @@ impl ModelSelectionView {
         }
     }
 
+    pub(crate) fn update_compaction_order(&mut self, order: code_core::config::CompactionOrder) {
+        self.data.current.compaction_order = order;
+    }
+
     pub(super) fn select_item(&mut self, index: usize) {
         let total = self.entry_count();
         if index >= total {
@@ -96,6 +100,14 @@ impl ModelSelectionView {
             match entry {
                 EntryKind::ContextWindow => self.open_edit_for(EditTarget::ContextWindow, false),
                 EntryKind::AutoCompact => self.open_edit_for(EditTarget::AutoCompact, false),
+                EntryKind::CompactionOrder => {
+                    use code_core::config::CompactionOrder;
+                    let order = match self.data.current.compaction_order {
+                        CompactionOrder::LocalFirst => CompactionOrder::NetworkFirst,
+                        CompactionOrder::NetworkFirst => CompactionOrder::LocalFirst,
+                    };
+                    self.app_event_tx.send(AppEvent::PersistCompactionOrder { order });
+                }
                 EntryKind::AddDirectProvider => self.open_direct_provider_form(),
                 _ => {
                     if let Some(action) = self.data.apply_selection(entry) {

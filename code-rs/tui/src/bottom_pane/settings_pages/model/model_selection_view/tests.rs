@@ -90,6 +90,7 @@ fn make_view_with_model(
             current_context_mode: None,
             current_context_window: Some(1_047_576),
             current_auto_compact_token_limit: Some(942_818),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target,
@@ -101,7 +102,7 @@ fn make_view_with_model(
 #[test]
 fn session_initial_selection_prefers_first_preset_after_fast_mode() {
     let view = make_view(ModelSelectionTarget::Session, vec![preset("gpt-5.3-codex")]);
-    assert_eq!(view.selected_index, 4);
+    assert_eq!(view.selected_index, 5);
 }
 
 #[test]
@@ -113,7 +114,7 @@ fn session_initial_selection_with_no_presets_uses_fast_mode() {
 #[test]
 fn entry_count_includes_fast_mode() {
     let view = make_view(ModelSelectionTarget::Session, vec![preset("gpt-5.3-codex")]);
-    assert_eq!(view.entry_count(), 6);
+    assert_eq!(view.entry_count(), 7);
 }
 
 #[test]
@@ -181,7 +182,7 @@ fn vim_navigation_keys_move_selection() {
         vec![preset("gpt-5.3-codex"), preset("gpt-5.4")],
     );
 
-    assert_eq!(view.selected_index, 4);
+    assert_eq!(view.selected_index, 5);
     view.selected_index = view.entry_count() - 1;
     assert!(view.handle_key_event_direct(KeyEvent::from(KeyCode::Char('j'))));
     assert_eq!(view.selected_index, 0);
@@ -196,15 +197,15 @@ fn vim_navigation_keys_require_no_modifiers() {
         vec![preset("gpt-5.3-codex"), preset("gpt-5.4")],
     );
 
-    assert_eq!(view.selected_index, 4);
+    assert_eq!(view.selected_index, 5);
     assert!(
         !view.handle_key_event_direct(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL,))
     );
-    assert_eq!(view.selected_index, 4);
+    assert_eq!(view.selected_index, 5);
     assert!(
         !view.handle_key_event_direct(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL,))
     );
-    assert_eq!(view.selected_index, 4);
+    assert_eq!(view.selected_index, 5);
 }
 
 #[test]
@@ -220,6 +221,7 @@ fn selecting_preset_updates_local_current_model_state() {
             current_context_mode: None,
             current_context_window: Some(1_047_576),
             current_auto_compact_token_limit: Some(942_818),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -247,6 +249,7 @@ fn selecting_follow_chat_updates_local_follow_chat_state() {
             current_context_mode: None,
             current_context_window: Some(1_047_576),
             current_auto_compact_token_limit: Some(942_818),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Review,
@@ -272,6 +275,7 @@ fn selecting_context_mode_sends_session_context_mode_update() {
             current_context_mode: Some(ContextMode::Disabled),
             current_context_window: Some(272_000),
             current_auto_compact_token_limit: Some(244_800),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -376,8 +380,8 @@ fn session_fast_mode_is_hidden_for_non_gpt_5_4_models() {
         vec![preset("gpt-5.4-mini")],
     );
 
-    assert_eq!(view.selected_index, 3);
-    assert_eq!(view.entry_count(), 5);
+    assert_eq!(view.selected_index, 4);
+    assert_eq!(view.entry_count(), 6);
     assert_eq!(view.data.entry_at(0), Some(EntryKind::ContextMode));
 }
 
@@ -415,6 +419,7 @@ fn adjusting_auto_compact_row_sends_context_settings_event() {
             current_context_mode: Some(ContextMode::Auto),
             current_context_window: Some(500_000),
             current_auto_compact_token_limit: Some(450_000),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -453,6 +458,7 @@ fn ctrl_s_in_main_persists_current_context_settings() {
             current_context_mode: Some(ContextMode::Auto),
             current_context_window: Some(500_000),
             current_auto_compact_token_limit: Some(450_000),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -490,6 +496,7 @@ fn ctrl_s_in_edit_saves_and_persists_context_settings() {
             current_context_mode: Some(ContextMode::Auto),
             current_context_window: Some(500_000),
             current_auto_compact_token_limit: Some(400_000),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -548,6 +555,7 @@ fn editing_auto_compact_accepts_percent_of_context_window() {
             current_context_mode: Some(ContextMode::Auto),
             current_context_window: Some(500_000),
             current_auto_compact_token_limit: Some(400_000),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -584,6 +592,7 @@ fn editing_auto_compact_accepts_ratio_of_context_window() {
             current_context_mode: Some(ContextMode::Auto),
             current_context_window: Some(500_000),
             current_auto_compact_token_limit: Some(450_000),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -620,6 +629,7 @@ fn editing_auto_compact_percent_requires_context_window() {
             current_context_mode: Some(ContextMode::Auto),
             current_context_window: None,
             current_auto_compact_token_limit: None,
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -674,6 +684,7 @@ fn direct_provider_endpoint_equal_model_ids_emit_provider_qualified_events() {
             current_context_mode: None,
             current_context_window: None,
             current_auto_compact_token_limit: None,
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: catalogs,
             target: ModelSelectionTarget::Session,
@@ -739,6 +750,7 @@ fn direct_provider_endpoint_refresh_keeps_sorted_ordinary_selection() {
             current_context_mode: None,
             current_context_window: None,
             current_auto_compact_token_limit: None,
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -778,6 +790,7 @@ fn direct_provider_endpoint_render_groups_catalog_state_without_worker_counts() 
             current_context_mode: None,
             current_context_window: None,
             current_auto_compact_token_limit: None,
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: vec![
                 direct_catalog(
@@ -878,6 +891,7 @@ fn direct_provider_endpoint_inline_validation_blocks_empty_name_and_url() {
             current_context_mode: None,
             current_context_window: Some(1_047_576),
             current_auto_compact_token_limit: Some(942_818),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -907,6 +921,7 @@ fn direct_provider_endpoint_no_key_submission_emits_normalized_request() {
             current_context_mode: None,
             current_context_window: Some(1_047_576),
             current_auto_compact_token_limit: Some(942_818),
+            compaction_order: code_core::config::CompactionOrder::default(),
             use_chat_model: false,
             direct_provider_catalogs: Vec::new(),
             target: ModelSelectionTarget::Session,
@@ -961,4 +976,17 @@ fn direct_provider_endpoint_failure_stays_inline_and_success_returns_to_models()
 
     view.finish_direct_provider_add(Ok(()));
     assert!(matches!(view.mode, ViewMode::Main));
+}
+
+#[test]
+fn compaction_order_setting_is_selectable_and_sends_a_persistence_request() {
+    let (tx, rx) = mpsc::channel::<AppEvent>();
+    let mut view = make_view(ModelSelectionTarget::Session, Vec::new());
+    view.app_event_tx = AppEventSender::new(tx);
+    let index = view.data.compaction_order_entry_index().unwrap();
+    assert_eq!(view.data.entry_at(index), Some(EntryKind::CompactionOrder));
+    view.select_item(index);
+    assert!(matches!(rx.try_recv().unwrap(), AppEvent::PersistCompactionOrder {
+        order: code_core::config::CompactionOrder::LocalFirst,
+    }));
 }

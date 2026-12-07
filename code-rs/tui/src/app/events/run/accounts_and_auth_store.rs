@@ -916,6 +916,41 @@
                         );
                     }
                 }
+                AppEvent::PersistCompactionOrder { order } => {
+                    let tx = self.app_event_tx.clone();
+                    let code_home = self.config.code_home.clone();
+                    tokio::spawn(async move {
+                        use code_core::config::CompactionOrder;
+                        let value = match order {
+                            CompactionOrder::LocalFirst => "local_first",
+                            CompactionOrder::NetworkFirst => "network_first",
+                        };
+                        let result = code_core::config_edit::persist_root_overrides(
+                            code_home.as_path(),
+                            &[(&["compaction_order"], value)],
+                        ).await.map_err(|err| err.to_string());
+                        tx.send(AppEvent::CompactionOrderPersisted { order, result });
+                    });
+                }
+                AppEvent::CompactionOrderPersisted { order, result } => {
+                    let message = match result {
+                        Ok(()) => {
+                            let mut config = self.reload_config_with_startup_overrides()
+                                .unwrap_or_else(|_| self.config.clone());
+                            config.compaction_order = order;
+                            self.config = config.clone();
+                            if let AppState::Chat { widget } = &mut self.app_state {
+                                widget.apply_reloaded_config_keep_settings_state(config);
+                            }
+                            "Compaction order saved. Applies to new sessions.".to_owned()
+                        }
+                        Err(err) => format!("Failed to save compaction order: {err}"),
+                    };
+                    if let AppState::Chat { widget } = &mut self.app_state {
+                        widget.flash_footer_notice(message);
+                    }
+                    self.schedule_redraw();
+                }
                 AppEvent::PersistSessionContextSettings {
                     context_window,
                     auto_compact_token_limit,

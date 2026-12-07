@@ -41,6 +41,7 @@ impl ChatWidget<'_> {
                 current_context_mode: self.config.context_mode,
                 current_context_window: self.config.model_context_window,
                 current_auto_compact_token_limit: self.config.model_auto_compact_token_limit,
+                compaction_order: self.config.compaction_order,
                 use_chat_model: false,
                 direct_provider_catalogs: self
                     .available_direct_provider_catalogs_for_role(ModelRole::Session),

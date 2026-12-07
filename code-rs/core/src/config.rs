@@ -221,6 +221,15 @@ fn sanitize_auto_drive_routing_entries(entries: &mut Vec<AutoDriveModelRoutingEn
     *entries = normalized_entries;
 }
 
+/// Selects which backend is tried first for conversation compaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionOrder {
+    LocalFirst,
+    #[default]
+    NetworkFirst,
+}
+
 /// Application configuration loaded from disk and merged with overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -404,6 +413,9 @@ pub struct Config {
 
     /// Optional fine-grained personality trait overrides (RPG-stat style).
     pub personality_traits: Option<PersonalityTraits>,
+
+    /// Preferred backend for conversation compaction.
+    pub compaction_order: CompactionOrder,
 
     /// Optional override for the compaction prompt text.
     pub compact_prompt_override: Option<String>,
@@ -1091,6 +1103,10 @@ pub struct ConfigToml {
 
     /// Experimental path to a file whose contents replace the built-in `BASE_INSTRUCTIONS`.
     pub experimental_instructions_file: Option<PathBuf>,
+
+    /// Preferred backend for conversation compaction.
+    #[serde(default)]
+    pub compaction_order: CompactionOrder,
 
     /// Optional override string for the compaction prompt.
     pub compact_prompt_override: Option<String>,
@@ -2759,6 +2775,7 @@ impl Config {
             model_personality,
             model_tone,
             personality_traits,
+            compaction_order: cfg.compaction_order,
             compact_prompt_override,
             mcp_servers: cfg.mcp_servers,
             experimental_client_tools: cfg.experimental_client_tools.clone(),
@@ -4290,6 +4307,20 @@ model_verbosity = "high"
 
         assert_eq!(cfg.model.as_deref(), Some("gpt-5.4"));
         assert_eq!(cfg.review_model.as_deref(), Some("test-gpt-5.4"));
+    }
+
+    #[test]
+    fn compaction_order_parses_both_values_and_preserves_the_default() {
+        assert_eq!(ConfigToml::default().compaction_order, CompactionOrder::NetworkFirst);
+        for (name, expected) in [
+            ("local_first", CompactionOrder::LocalFirst),
+            ("network_first", CompactionOrder::NetworkFirst),
+        ] {
+            let config: ConfigToml =
+                toml::from_str(&format!("compaction_order = \"{name}\"")).unwrap();
+            assert_eq!(config.compaction_order, expected);
+        }
+        assert!(toml::from_str::<ConfigToml>("compaction_order = \"unknown\"").is_err());
     }
 
     #[test]

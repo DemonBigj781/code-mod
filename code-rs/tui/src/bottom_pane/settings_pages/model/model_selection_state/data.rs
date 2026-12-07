@@ -14,7 +14,7 @@ use super::target::ModelSelectionTarget;
 
 const SUMMARY_HEADER_LINES: u16 = 3;
 const FAST_MODE_SECTION_HEIGHT: u16 = 5;
-const CONTEXT_MODE_SECTION_HEIGHT: u16 = 7;
+const CONTEXT_MODE_SECTION_HEIGHT: u16 = 8;
 const CONTEXT_MODE_UNAVAILABLE_NOTICE_HEIGHT: u16 = 1;
 const FOLLOW_CHAT_SECTION_HEIGHT: u16 = 4;
 const ADD_DIRECT_PROVIDER_SECTION_HEIGHT: u16 = 3;
@@ -23,6 +23,7 @@ const FAST_MODE_ROW_OFFSET: usize = 2;
 const CONTEXT_MODE_ROW_OFFSET: usize = 3;
 const CONTEXT_WINDOW_ROW_OFFSET: usize = 4;
 const AUTO_COMPACT_ROW_OFFSET: usize = 5;
+const COMPACTION_ORDER_ROW_OFFSET: usize = 6;
 const FOLLOW_CHAT_ROW_OFFSET: usize = 2;
 
 pub(crate) struct ModelSelectionViewParams {
@@ -34,6 +35,7 @@ pub(crate) struct ModelSelectionViewParams {
     pub(crate) current_context_mode: Option<ContextMode>,
     pub(crate) current_context_window: Option<u64>,
     pub(crate) current_auto_compact_token_limit: Option<i64>,
+    pub(crate) compaction_order: code_core::config::CompactionOrder,
     pub(crate) use_chat_model: bool,
     pub(crate) direct_provider_catalogs: Vec<DirectProviderModelCatalog>,
     pub(crate) target: ModelSelectionTarget,
@@ -56,6 +58,7 @@ pub(crate) struct CurrentSelection {
     pub(crate) current_context_mode: Option<ContextMode>,
     pub(crate) current_context_window: Option<u64>,
     pub(crate) current_auto_compact_token_limit: Option<i64>,
+    pub(crate) compaction_order: code_core::config::CompactionOrder,
     pub(crate) use_chat_model: bool,
 }
 
@@ -75,6 +78,7 @@ pub(crate) enum EntryKind {
     ContextMode,
     ContextWindow,
     AutoCompact,
+    CompactionOrder,
     FollowChat,
     Preset(usize),
     AddDirectProvider,
@@ -190,6 +194,7 @@ impl ModelSelectionData {
             current_context_mode,
             current_context_window,
             current_auto_compact_token_limit,
+            compaction_order,
             use_chat_model,
             mut direct_provider_catalogs,
             target,
@@ -215,6 +220,7 @@ impl ModelSelectionData {
                 current_context_mode,
                 current_context_window,
                 current_auto_compact_token_limit,
+                compaction_order,
                 use_chat_model,
             },
             target,
@@ -277,7 +283,7 @@ impl ModelSelectionData {
 
     fn preset_entry_prefix(&self) -> usize {
         usize::from(self.supports_fast_mode())
-            + usize::from(self.target.supports_context_mode()) * 3
+            + usize::from(self.target.supports_context_mode()) * 4
             + usize::from(self.target.supports_follow_chat())
     }
 
@@ -305,7 +311,7 @@ impl ModelSelectionData {
     ) -> usize {
         let include_fast_mode = self.supports_fast_mode();
         let include_context_mode = self.target.supports_context_mode();
-        let context_entry_count = if include_context_mode { 3 } else { 0 };
+        let context_entry_count = if include_context_mode { 4 } else { 0 };
         let include_follow_chat = self.target.supports_follow_chat();
 
         let mut next_selected: Option<usize> = None;
@@ -328,6 +334,11 @@ impl ModelSelectionData {
             Some(EntryKind::AutoCompact) => {
                 if include_context_mode {
                     next_selected = Some(usize::from(include_fast_mode) + 2);
+                }
+            }
+            Some(EntryKind::CompactionOrder) => {
+                if include_context_mode {
+                    next_selected = Some(usize::from(include_fast_mode) + 3);
                 }
             }
             Some(EntryKind::FollowChat) => {
@@ -373,7 +384,7 @@ impl ModelSelectionData {
         let include_fast_mode = self.supports_fast_mode();
         let include_context_mode = self.target.supports_context_mode();
         let include_follow_chat = self.target.supports_follow_chat();
-        let context_entry_count = if include_context_mode { 3 } else { 0 };
+        let context_entry_count = if include_context_mode { 4 } else { 0 };
 
         if include_follow_chat && self.current.use_chat_model {
             return usize::from(include_fast_mode) + context_entry_count;
@@ -490,6 +501,7 @@ impl ModelSelectionData {
             entries.push(EntryKind::ContextMode);
             entries.push(EntryKind::ContextWindow);
             entries.push(EntryKind::AutoCompact);
+            entries.push(EntryKind::CompactionOrder);
         }
         if self.target.supports_follow_chat() {
             entries.push(EntryKind::FollowChat);
@@ -505,7 +517,7 @@ impl ModelSelectionData {
 
     pub(crate) fn entry_count(&self) -> usize {
         usize::from(self.supports_fast_mode())
-            + usize::from(self.target.supports_context_mode()) * 3
+            + usize::from(self.target.supports_context_mode()) * 4
             + usize::from(self.target.supports_follow_chat())
             + self.flat_presets.len()
             + usize::from(self.target.supports_direct_providers())
@@ -525,10 +537,14 @@ impl ModelSelectionData {
         self.context_mode_entry_index().map(|index| index + 2)
     }
 
+    pub(crate) fn compaction_order_entry_index(&self) -> Option<usize> {
+        self.context_mode_entry_index().map(|index| index + 3)
+    }
+
     pub(crate) fn follow_chat_entry_index(&self) -> Option<usize> {
         self.target.supports_follow_chat().then(|| {
             usize::from(self.supports_fast_mode())
-                + usize::from(self.target.supports_context_mode()) * 3
+                + usize::from(self.target.supports_context_mode()) * 4
         })
     }
 
@@ -551,6 +567,10 @@ impl ModelSelectionData {
             next_index += 1;
             if entry_index == next_index {
                 return Some(EntryKind::AutoCompact);
+            }
+            next_index += 1;
+            if entry_index == next_index {
+                return Some(EntryKind::CompactionOrder);
             }
             next_index += 1;
         }
@@ -655,6 +675,9 @@ impl ModelSelectionData {
             }
             if self.auto_compact_entry_index() == Some(entry_index) {
                 return line + AUTO_COMPACT_ROW_OFFSET;
+            }
+            if self.compaction_order_entry_index() == Some(entry_index) {
+                return line + COMPACTION_ORDER_ROW_OFFSET;
             }
             line += usize::from(CONTEXT_MODE_SECTION_HEIGHT);
             if !self.supports_extended_context() {
@@ -762,7 +785,7 @@ impl ModelSelectionData {
                 self.current.current_auto_compact_token_limit = next_auto_compact_token_limit;
                 Some(SelectionAction::SetContextMode(next_context_mode))
             }
-            EntryKind::ContextWindow | EntryKind::AutoCompact => None,
+            EntryKind::ContextWindow | EntryKind::AutoCompact | EntryKind::CompactionOrder => None,
             EntryKind::FollowChat => {
                 self.current.use_chat_model = true;
                 Some(SelectionAction::UseChatModel)

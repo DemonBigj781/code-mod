@@ -307,6 +307,12 @@ impl SettingsOverlayView {
         self.model_content = Some(content);
     }
 
+    pub(crate) fn update_compaction_order(&mut self, order: code_core::config::CompactionOrder) {
+        if let Some(content) = self.model_content.as_mut() {
+            content.update_compaction_order(order);
+        }
+    }
+
     pub(crate) fn update_model_presets(&mut self, presets: Vec<ModelPreset>) {
         if let Some(content) = self.model_content.as_mut() {
             content.update_presets(presets);
@@ -861,6 +867,7 @@ mod tests {
                 current_context_mode: None,
                 current_context_window: None,
                 current_auto_compact_token_limit: None,
+                compaction_order: code_core::config::CompactionOrder::default(),
                 use_chat_model: false,
                 direct_provider_catalogs: Vec::new(),
                 target: ModelSelectionTarget::Session,

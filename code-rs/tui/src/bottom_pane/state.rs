@@ -243,6 +243,12 @@ impl<'a> BottomPane<'a> {
         self.app_event_tx.send(AppEvent::BottomPaneViewChanged);
     }
 
+    pub(crate) fn update_compaction_order(&mut self, order: code_core::config::CompactionOrder) {
+        if let Some(view) = self.active_view_as::<settings_pages::model::ModelSelectionView>() {
+            view.update_compaction_order(order);
+        }
+    }
+
     pub(crate) fn update_model_selection_presets(&mut self, presets: Vec<ModelPreset>) {
         let Some(model_view) = self.active_view_as::<settings_pages::model::ModelSelectionView>()
         else {

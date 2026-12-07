@@ -446,6 +446,13 @@ pub(crate) enum AppEvent {
         context_window: Option<u64>,
         auto_compact_token_limit: Option<i64>,
     },
+    PersistCompactionOrder {
+        order: code_core::config::CompactionOrder,
+    },
+    CompactionOrderPersisted {
+        order: code_core::config::CompactionOrder,
+        result: Result<(), String>,
+    },
     PersistSessionContextSettings {
         context_window: Option<u64>,
         auto_compact_token_limit: Option<i64>,

@@ -4,10 +4,8 @@ use super::compact::{
     apply_emergency_compaction_fallback,
     emit_compaction_telemetry,
     is_context_overflow_error,
-    perform_compaction,
     prune_orphan_tool_outputs,
     response_input_from_core_items,
-    run_inline_auto_compact_task,
     sanitize_items_for_compact,
     send_compaction_checkpoint_warning,
 };
@@ -89,7 +87,7 @@ pub(super) async fn run_inline_remote_auto_compact_task(
         Ok(history) => history,
         Err(err) if should_fallback_to_local_compaction(&err) => {
             report_remote_compaction_fallback(&sess, &sub_id, &err).await;
-            run_inline_auto_compact_task(sess, turn_context).await
+            super::compact_offline::run(&sess, &sub_id).await
         }
         Err(err) => {
             let event = sess.make_event(
@@ -110,7 +108,6 @@ pub(super) async fn run_remote_compact_task(
     sub_id: String,
     extra_input: Vec<InputItem>,
 ) -> CodexResult<()> {
-    let fallback_input = extra_input.clone();
     match run_remote_compact_task_inner(&sess, &turn_context, &sub_id, extra_input).await {
         Ok(_history) => {
             // Mirror local compaction behaviour: clear the running task when the
@@ -121,7 +118,10 @@ pub(super) async fn run_remote_compact_task(
         }
         Err(err) if should_fallback_to_local_compaction(&err) => {
             report_remote_compaction_fallback(&sess, &sub_id, &err).await;
-            perform_compaction(sess, turn_context, sub_id, fallback_input, true).await
+            super::compact_offline::run(&sess, &sub_id).await;
+            sess.revoke_deno_turn_permissions().await;
+            sess.remove_task(&sub_id);
+            Ok(())
         }
         Err(err) => {
             let event = sess.make_event(
