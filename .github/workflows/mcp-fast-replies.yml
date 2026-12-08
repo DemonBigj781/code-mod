@@ -1,0 +1,26 @@
+name: MCP Fast Reply Regression
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [Main]
+    paths:
+      - "code-rs/rmcp-client/**"
+      - ".github/workflows/mcp-fast-replies.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  stdio-reply-correlation:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+        working-directory: code-rs
+      - run: cargo test --locked -p code-rmcp-client --test fast_stdio_replies -- --nocapture
+        working-directory: code-rs
