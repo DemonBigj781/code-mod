@@ -1,0 +1,34 @@
+name: MCP Batch Cancellation Regression
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [Main]
+    paths:
+      - "code-rs/core/tests/mcp_batch_cancel.rs"
+      - "code-rs/core/tests/fixtures/mcp_batch_cancel.py"
+      - ".github/workflows/mcp-batch-cancellation.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  batch-cancellation:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+        working-directory: code-rs
+      - name: Install Linux test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake libssl-dev libudev-dev pkg-config
+      - name: Test normal results and cancellation
+        run: cargo test --locked -p code-core --test mcp_batch_cancel -- --nocapture --test-threads=1
+        working-directory: code-rs
