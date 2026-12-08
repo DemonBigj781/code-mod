@@ -95,7 +95,7 @@ run_suite() {
             ;;
         core|compaction)
             if [ "$1" = core ]; then
-                set -- tab_isolation session_history_worker fallback_memory_watchdog ssh_registry operator_tool agent_
+                set -- tab_isolation session_history_worker fallback_memory_watchdog ssh_registry operator_tool agent_ response_identity response_journal
             else
                 set -- compact_offline compaction_order checked_in_codex_schema_matches_generated
             fi
@@ -109,8 +109,10 @@ run_suite() {
                 --release -- --test-threads=1
             ;;
         tui|tui-compaction)
+            run_resume_replay=no
             if [ "$1" = tui ]; then
-                set -- tab_isolation ssh_ operator_tool agent_shortlist settings
+                run_resume_replay=yes
+                set -- tab_isolation ssh_ operator_tool agent_shortlist settings response_handoff
             else
                 set -- compaction_order
             fi
@@ -118,6 +120,10 @@ run_suite() {
                 ape_cargo -p code-tui --lib --no-default-features \
                     --features "$tui_features" --release "$test_filter" -- --test-threads=1
             done
+            if [ "$run_resume_replay" = yes ]; then
+                ape_cargo -p code-tui --test resume_replay --no-default-features \
+                    --features "$tui_features,test-helpers" --release -- --test-threads=1
+            fi
             ;;
     esac
 }

@@ -1142,6 +1142,8 @@ pub struct TaskCompleteEvent {
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecyclePhase {
     Started,
+    WaitingForModel,
+    Finalizing,
     AwaitingExternalInput,
     Quiescent,
 }

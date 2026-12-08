@@ -7,6 +7,7 @@ mod task_events;
 mod approval_events;
 mod exec_events;
 mod runtime_events;
+mod replay_events;
 
 type WaitHistoryUpdate = (HistoryId, Option<Duration>, Vec<(String, bool)>);
 
@@ -98,6 +99,14 @@ impl ChatWidget<'_> {
             );
             return;
         }
+        if matches!(&event.msg, EventMsg::TaskComplete(_) | EventMsg::TurnAborted(_))
+            && !event.id.is_empty()
+            && !self.active_task_ids.is_empty()
+            && !self.active_task_ids.contains(&event.id)
+        {
+            tracing::debug!(submission_id = %event.id, "Ignoring terminal event for superseded turn");
+            return;
+        }
         // Strict ordering: all LLM/tool events must carry OrderMeta; internal events use synthetic keys.
         // Track provider order to anchor internal inserts at the bottom of the active request.
         self.note_order(event.order.as_ref());
@@ -183,41 +192,7 @@ impl ChatWidget<'_> {
                 self.handle_agent_message_event(event.order.as_ref(), event.event_seq, id, message);
             }
             EventMsg::ReplayHistory(ev) => {
-                self.clear_resume_placeholder();
-                let code_core::protocol::ReplayHistoryEvent { items, history_snapshot } = ev;
-                self.replay_history_depth = self.replay_history_depth.saturating_add(1);
-                let max_req = self.last_seen_request_index;
-                let mut processed_snapshot = false;
-                if let Some(snapshot_value) = history_snapshot {
-                    match serde_json::from_value::<HistorySnapshot>(snapshot_value) {
-                        Ok(snapshot) => {
-                            self.restore_history_snapshot(&snapshot);
-                            self.flush_history_snapshot_if_needed(true);
-                            processed_snapshot = true;
-                        }
-                        Err(err) => {
-                            tracing::warn!("failed to deserialize replay snapshot: {err}");
-                        }
-                    }
-                }
-                if !processed_snapshot {
-                    for item in &items {
-                        self.render_replay_item(item.clone());
-                    }
-                    if !items.is_empty() {
-                        self.last_seen_request_index =
-                            self.last_seen_request_index.max(self.current_request_index);
-                    }
-                }
-                if max_req > 0 {
-                    self.last_seen_request_index = self.last_seen_request_index.max(max_req);
-                    self.current_request_index = self.last_seen_request_index;
-                }
-                if processed_snapshot || !items.is_empty() {
-                    self.reset_resume_order_anchor();
-                }
-                self.request_redraw();
-                self.replay_history_depth = self.replay_history_depth.saturating_sub(1);
+                self.handle_replay_history_event(ev);
             }
             EventMsg::WebSearchComplete(ev) => {
                 let ok = if let Some(om) = event.order.as_ref() { self.provider_order_key_from_order_meta(om) } else {
@@ -627,10 +602,23 @@ impl ChatWidget<'_> {
                 self.handle_exited_review_mode_event(review_event);
             }
             EventMsg::TaskLifecycle(lifecycle) => {
-                if lifecycle.phase == code_core::protocol::TaskLifecyclePhase::Started
-                    && lifecycle.origin == code_core::protocol::TaskOriginKind::OperatorTool
-                {
-                    self.pending_turn_origin = Some(TurnOrigin::OperatorTool);
+                use code_core::protocol::{TaskLifecyclePhase, TaskOriginKind};
+                match lifecycle.phase {
+                    TaskLifecyclePhase::Started if lifecycle.origin == TaskOriginKind::OperatorTool => {
+                        self.pending_turn_origin = Some(TurnOrigin::OperatorTool);
+                    }
+                    TaskLifecyclePhase::WaitingForModel | TaskLifecyclePhase::Finalizing
+                        if lifecycle.visible_to_user && self.active_task_ids.contains(&id) =>
+                    {
+                        let status = if lifecycle.phase == TaskLifecyclePhase::Finalizing {
+                            "finishing turn"
+                        } else {
+                            "waiting for model"
+                        };
+                        self.bottom_pane.update_status_text(status);
+                        self.mark_needs_redraw();
+                    }
+                    _ => {}
                 }
             }
         }

@@ -6,6 +6,55 @@ mod handle_item;
 mod latency;
 mod stream;
 
+/// Keep the first identity used for an indexed output item, even if later
+/// events add a provider ID after earlier deltas arrived without it.
+#[derive(Default)]
+struct AssistantOutputIds {
+    indexed: std::collections::HashMap<u32, String>,
+}
+
+impl AssistantOutputIds {
+    fn resolve(
+        &mut self,
+        provider_id: Option<String>,
+        submission_id: &str,
+        request: u64,
+        output_index: Option<u32>,
+    ) -> String {
+        let make_id = || {
+            provider_id.filter(|id| !id.trim().is_empty()).unwrap_or_else(|| {
+                let output_index = output_index.unwrap_or(0);
+                format!("{submission_id}#answer:{request}:{output_index}")
+            })
+        };
+        match output_index {
+            Some(index) => self.indexed.entry(index).or_insert_with(make_id).clone(),
+            None => make_id(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod response_identity_tests {
+    use super::AssistantOutputIds;
+
+    #[test]
+    fn response_identity_separates_legacy_followups() {
+        assert_ne!(AssistantOutputIds::default().resolve(None, "turn", 1, None),
+                   AssistantOutputIds::default().resolve(None, "turn", 2, None));
+    }
+
+    #[test]
+    fn response_identity_reuses_the_first_indexed_key() {
+        let mut ids = AssistantOutputIds::default();
+        let first = ids.resolve(None, "turn", 1, Some(0));
+        assert_eq!(first, ids.resolve(Some("late-id".into()), "turn", 1, Some(0)));
+        assert_ne!(first, ids.resolve(None, "turn", 1, Some(1)));
+        assert_eq!(ids.resolve(Some("provider-id".into()), "turn", 1, None),
+                   "provider-id");
+    }
+}
+
 pub(super) async fn run_turn(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,

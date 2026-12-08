@@ -259,3 +259,102 @@ fn replay_history_keeps_spacing_before_final_reasoning() {
         "expected blank line between exploring and reasoning. screen: {screen}"
     );
 }
+
+#[test]
+fn replay_history_does_not_hide_a_newer_durable_answer() {
+    let mut harness = ChatWidgetHarness::new();
+    let mut snapshot = final_reasoning_snapshot();
+    snapshot.records.push(HistoryRecord::AssistantMessage(
+        code_core::history::AssistantMessageState {
+            id: HistoryId(3),
+            stream_id: Some("old-answer".into()),
+            markdown: "Earlier saved answer.".into(),
+            citations: Vec::new(),
+            metadata: None,
+            token_usage: None,
+            mid_turn: false,
+            created_at: std::time::UNIX_EPOCH,
+        },
+    ));
+    snapshot.next_id = 4;
+    let items = vec![
+        message("user", "First question"),
+        identified_answer("old-answer", "Earlier saved answer."),
+        message("user", "Second question"),
+        identified_answer("new-answer", "Newly committed reply."),
+    ];
+    let screen = render_replayed_history(&mut harness, snapshot, items);
+    assert_eq!(screen.matches("Newly committed reply.").count(), 1, "{screen}");
+    assert_eq!(screen.matches("Earlier saved answer.").count(), 1, "{screen}");
+}
+
+#[test]
+fn replay_history_keeps_a_current_rich_snapshot_without_duplicate_answers() {
+    let mut harness = ChatWidgetHarness::new();
+    let mut snapshot = final_reasoning_snapshot();
+    snapshot.records.push(HistoryRecord::AssistantMessage(
+        code_core::history::AssistantMessageState {
+            id: HistoryId(3),
+            stream_id: Some("current-answer".into()),
+            markdown: "Current committed reply.".into(),
+            citations: Vec::new(),
+            metadata: None,
+            token_usage: None,
+            mid_turn: false,
+            created_at: std::time::UNIX_EPOCH,
+        },
+    ));
+    snapshot.next_id = 4;
+    let screen = render_replayed_history(
+        &mut harness,
+        snapshot,
+        vec![identified_answer("current-answer", "Current committed reply.")],
+    );
+    assert_eq!(screen.matches("Current committed reply.").count(), 1, "{screen}");
+    assert!(screen.contains("Exploring..."), "{screen}");
+}
+
+fn identified_answer(id: &str, text: &str) -> ResponseItem {
+    let mut answer = message("assistant", text);
+    if let ResponseItem::Message { id: item_id, .. } = &mut answer {
+        *item_id = Some(id.into());
+    }
+    answer
+}
+
+fn render_replayed_history(
+    harness: &mut ChatWidgetHarness,
+    snapshot: HistorySnapshot,
+    items: Vec<ResponseItem>,
+) -> String {
+    harness.handle_event(Event {
+        id: "resume-replay".into(),
+        event_seq: 0,
+        msg: EventMsg::ReplayHistory(ReplayHistoryEvent {
+            items,
+            history_snapshot: Some(to_value(snapshot).expect("snapshot to json")),
+        }),
+        order: None,
+    });
+    render_chat_widget_to_vt100(harness, 80, 24)
+}
+
+#[test]
+fn replay_history_keeps_distinct_identified_replies_with_identical_text() {
+    let mut harness = ChatWidgetHarness::new();
+    harness.handle_event(Event {
+        id: "resume-replay".into(),
+        event_seq: 0,
+        msg: EventMsg::ReplayHistory(ReplayHistoryEvent {
+            items: vec![
+                message("user", "First question"),
+                identified_answer("answer-one", "Identical answer marker."),
+                identified_answer("answer-two", "Identical answer marker."),
+            ],
+            history_snapshot: None,
+        }),
+        order: None,
+    });
+    let screen = render_chat_widget_to_vt100(&mut harness, 80, 24);
+    assert_eq!(screen.matches("Identical answer marker.").count(), 2, "{screen}");
+}

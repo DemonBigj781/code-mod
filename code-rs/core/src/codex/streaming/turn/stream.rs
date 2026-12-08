@@ -26,6 +26,7 @@ pub(super) async fn try_run_turn(
         Cow::Owned(Prompt { input, ..prompt.clone() })
     };
 
+    sess.report_response_phase(sub_id, crate::protocol::TaskLifecyclePhase::WaitingForModel).await;
     let mut turn_latency_guard = TurnLatencyGuard::new(sess, attempt_req, prompt.as_ref());
     let opened = tokio::select! {
         biased;
@@ -49,6 +50,7 @@ pub(super) async fn try_run_turn(
     };
 
     let mut pending_tool_calls: Vec<PendingToolCall> = Vec::new();
+    let mut answer_ids = AssistantOutputIds::default();
     loop {
         // Poll the next item from the model stream. We must inspect *both* Ok and Err
         // cases so that transient stream failures (e.g., dropped SSE connection before
@@ -85,7 +87,12 @@ pub(super) async fn try_run_turn(
         match event {
             ResponseEvent::Created { .. } => {}
             ResponseEvent::ServerReasoningIncluded(_included) => {}
-            ResponseEvent::OutputItemDone { item, sequence_number, output_index } => {
+            ResponseEvent::OutputItemDone { mut item, sequence_number, output_index } => {
+                if let ResponseItem::Message { id, role, .. } = &mut item
+                    && role == "assistant"
+                {
+                    *id = Some(answer_ids.resolve(id.take(), sub_id, attempt_req, output_index));
+                }
                 let is_tool_call = matches!(
                     item,
                     ResponseItem::FunctionCall { .. }
@@ -249,9 +256,7 @@ pub(super) async fn try_run_turn(
                 // This ensures items are recorded in the correct chronological order.
 
                 // Use the item_id if present and non-empty, otherwise fall back to sub_id.
-                let event_id = item_id
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or_else(|| sub_id.to_owned());
+                let event_id = answer_ids.resolve(item_id, sub_id, attempt_req, output_index);
                 let order = crate::protocol::OrderMeta {
                     request_ordinal: attempt_req,
                     output_index,

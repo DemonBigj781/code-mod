@@ -92,7 +92,7 @@ pub enum RolloutRecorderParams {
 
 enum RolloutCmd {
     AddItems(Vec<RolloutItem>),
-    SetSnapshot(serde_json::Value),
+    SetSnapshot { revision: u64, value: serde_json::Value },
     SetMemoryMode(crate::rollout::catalog::SessionMemoryMode),
     Shutdown { ack: oneshot::Sender<()> },
 }
@@ -300,10 +300,11 @@ impl RolloutRecorder {
 
     pub(crate) async fn set_history_snapshot(
         &self,
-        snapshot: serde_json::Value,
+        revision: u64,
+        value: serde_json::Value,
     ) -> std::io::Result<()> {
         self.tx
-            .send(RolloutCmd::SetSnapshot(snapshot))
+            .send(RolloutCmd::SetSnapshot { revision, value })
             .await
             .map_err(|e| IoError::other(format!("failed to queue history snapshot: {e}")))
     }
@@ -597,6 +598,7 @@ async fn rollout_writer(
         }
     }
 
+    let mut last_saved_snapshot_revision = 0;
     // Process rollout commands
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -623,9 +625,13 @@ async fn rollout_writer(
                         warn!("failed to update session catalog after AddItems: {err}");
                     }
             }
-            RolloutCmd::SetSnapshot(snapshot) => {
-                if let Err(err) = write_snapshot(&snapshot_path, &snapshot).await {
-                    warn!("failed to persist history snapshot: {err}");
+            RolloutCmd::SetSnapshot { revision, value } => {
+                if revision <= last_saved_snapshot_revision {
+                    continue;
+                }
+                match write_snapshot(&snapshot_path, &value).await {
+                    Ok(()) => last_saved_snapshot_revision = revision,
+                    Err(err) => warn!("failed to persist history snapshot: {err}"),
                 }
             }
             RolloutCmd::SetMemoryMode(memory_mode) => {
@@ -655,6 +661,39 @@ async fn write_snapshot(path: &Path, snapshot: &serde_json::Value) -> std::io::R
     tokio::fs::write(path, json).await
 }
 
+// The outbound provider schema deliberately omits message IDs. Keep IDs in
+// the local journal envelope so reload can reconstruct the same answer identity.
+#[derive(Serialize)]
+struct StoredAssistantLine<'a> {
+    timestamp: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    payload: StoredAssistantPayload<'a>,
+}
+
+#[derive(Serialize)]
+struct StoredAssistantPayload<'a> {
+    id: &'a str,
+    #[serde(flatten)]
+    item: &'a ResponseItem,
+}
+
+impl<'a> StoredAssistantLine<'a> {
+    fn from_item(timestamp: &'a str, item: &'a RolloutItem) -> Option<Self> {
+        let RolloutItem::ResponseItem(
+            message @ ResponseItem::Message { id: Some(id), role, .. },
+        ) = item else { return None };
+        if role != "assistant" || id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            timestamp,
+            kind: "response_item",
+            payload: StoredAssistantPayload { id, item: message },
+        })
+    }
+}
+
 struct JsonlWriter {
     file: tokio::fs::File,
 }
@@ -671,11 +710,15 @@ impl JsonlWriter {
             .format(timestamp_format)
             .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
 
-        let line = RolloutLine {
-            timestamp: timestamp.clone(),
-            item: rollout_item,
-        };
-        self.write_line(&line).await?;
+        if let Some(line) = StoredAssistantLine::from_item(&timestamp, &rollout_item) {
+            self.write_line(&line).await?;
+        } else {
+            let line = RolloutLine {
+                timestamp: timestamp.clone(),
+                item: rollout_item,
+            };
+            self.write_line(&line).await?;
+        }
         Ok((timestamp, ()))
     }
     async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
@@ -684,5 +727,29 @@ impl JsonlWriter {
         self.file.write_all(json.as_bytes()).await?;
         self.file.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod response_journal_tests {
+    use super::*;
+
+    #[test]
+    fn response_journal_keeps_assistant_identity_without_changing_provider_json() {
+        let message = ResponseItem::Message {
+            id: Some("answer-id".into()),
+            role: "assistant".into(),
+            content: vec![ContentItem::OutputText { text: "saved answer".into() }],
+            end_turn: None,
+            phase: Some(code_protocol::models::MessagePhase::FinalAnswer),
+        };
+        assert!(serde_json::to_value(&message).unwrap().get("id").is_none());
+        let item = RolloutItem::ResponseItem(message);
+        let line = StoredAssistantLine::from_item("2026-12-08T01:00:00Z", &item).unwrap();
+        let json = serde_json::to_string(&line).unwrap();
+        let replay: RolloutLine = serde_json::from_str(&json).unwrap();
+        assert!(matches!(replay.item, RolloutItem::ResponseItem(ResponseItem::Message {
+            id: Some(id), phase: Some(code_protocol::models::MessagePhase::FinalAnswer), ..
+        }) if id == "answer-id"));
     }
 }

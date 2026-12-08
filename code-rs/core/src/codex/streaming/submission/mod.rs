@@ -12,6 +12,7 @@ pub(in crate::codex) async fn submission_loop(
 ) {
     let mut config = config;
     let mut sess: Option<Arc<Session>> = None;
+    let mut history_snapshot_revision = 0_u64;
     let mut agent_manager_initialized = false;
     let (task_idle_tx, task_idle_rx) = async_channel::unbounded::<()>();
     let mut deferred_configure: Option<Submission> = None;
@@ -225,23 +226,7 @@ pub(in crate::codex) async fn submission_loop(
                     continue;
                 };
 
-                if sess.has_running_task() {
-                    let mut response_item = response_input_from_core_items(items.clone());
-                    sess.enforce_user_message_limits(&sub.id, &mut response_item);
-                    sess.notify_wait_interrupted(WaitInterruptReason::UserMessage);
-                    let queued = QueuedUserInput {
-                        submission_id: sub.id.clone(),
-                        response_item,
-                        core_items: items,
-                    };
-                    sess.queue_user_input(queued);
-                } else {
-                    // No task running: treat this as immediate user input without aborting.
-                    sess.cleanup_old_status_items();
-                    let turn_context = sess.make_turn_context();
-                    let agent = AgentTask::spawn(Arc::clone(sess), turn_context, sub.id.clone(), items, TaskOriginKind::QueuedUser, true);
-                    sess.set_task(agent);
-                }
+                sess.accept_operator_input(sub.id, items);
             }
             Op::ExecApproval { id, decision, .. }
             | Op::PatchApproval { id, decision } => {
@@ -367,8 +352,11 @@ pub(in crate::codex) async fn submission_loop(
                     continue;
                 };
                 if let Some(recorder) = sess.clone_rollout_recorder() {
+                    // Assign order before spawning: task scheduling can reverse enqueue order.
+                    history_snapshot_revision = history_snapshot_revision.saturating_add(1);
+                    let revision = history_snapshot_revision;
                     tokio::spawn(async move {
-                        if let Err(e) = recorder.set_history_snapshot(snapshot).await {
+                        if let Err(e) = recorder.set_history_snapshot(revision, snapshot).await {
                             warn!("failed to persist history snapshot: {e}");
                         }
                     });

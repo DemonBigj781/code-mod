@@ -72,7 +72,9 @@ impl ChatWidget<'_> {
     pub(in super::super) fn mark_history_dirty(&mut self) {
         self.history_snapshot_dirty = true;
         self.render_request_cache_dirty.set(true);
-        self.flush_history_snapshot_if_needed(false);
+        if self.replay_history_depth == 0 {
+            self.flush_history_snapshot_if_needed(false);
+        }
         self.sync_history_virtualization();
     }
 

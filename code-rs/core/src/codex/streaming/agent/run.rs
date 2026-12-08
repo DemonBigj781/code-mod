@@ -127,8 +127,8 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
         // IMPORTANT: Do not inject queued user inputs into the review thread.
         // Doing so routes user messages (e.g., auto-resolve fix prompts) to the
         // review model, causing loops. Only include queued user inputs when not in
-        // review mode. They will be picked up after TaskComplete via
-        // pop_next_queued_user_input.
+        // review mode. They will be picked up by the handoff after
+        // TaskComplete.
         let pending_input = if is_review_mode {
             sess.drain_pending_input()
                 .into_iter()
@@ -513,6 +513,7 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                         tracing::info!("core.turn completed: last_assistant_message.len={}", m.len());
                     }
 
+                    sess.report_response_phase(&sub_id, crate::protocol::TaskLifecyclePhase::Finalizing).await;
                     let stop_request = code_hooks::StopRequest {
                         session_id: crate::codex::hook_runtime::thread_id_from_session_uuid(
                             sess.as_ref(),
@@ -617,17 +618,7 @@ pub(in crate::codex) fn resume_queued_work(sess: Arc<Session>) {
         return;
     }
 
-    if let Some(queued) = sess.pop_next_queued_user_input() {
-        let sess_clone = Arc::clone(&sess);
-        tokio::spawn(async move {
-            sess_clone.cleanup_old_status_items();
-            let turn_context = sess_clone.make_turn_context();
-            let submission_id = queued.submission_id;
-            let items = queued.core_items;
-            let agent = AgentTask::spawn(Arc::clone(&sess_clone), turn_context, submission_id, items, TaskOriginKind::QueuedUser, true);
-            sess_clone.set_task(agent);
-        });
-    }
+    sess.start_queued_response_if_idle();
 }
 
 fn assign_user_submission_id(item: &mut ResponseItem, submission_id: &str) {

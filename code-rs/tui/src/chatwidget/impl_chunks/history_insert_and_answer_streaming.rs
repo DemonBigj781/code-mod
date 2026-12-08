@@ -690,6 +690,14 @@ impl ChatWidget<'_> {
         self.history_insert_existing_record(Box::new(cell), key, "proposed-plan", plan_id);
     }
 
+    fn can_merge_answer_identities(new_id: Option<&str>, previous_id: Option<&str>) -> bool {
+        match (new_id, previous_id) {
+            (Some(new_id), Some(previous_id)) => new_id == previous_id,
+            (None, None) => true, // Legacy logs with no identity still need text fallback.
+            _ => false,
+        }
+    }
+
     /// Replace the in-progress streaming assistant cell with a final markdown cell that
     /// stores raw markdown for future re-rendering.
     pub(crate) fn insert_final_answer_with_id(
@@ -987,11 +995,14 @@ impl ChatWidget<'_> {
         // replace it in place to avoid duplicate assistant messages when a second
         // InsertFinalAnswer (e.g., from an AgentMessage event) arrives after we already
         // finalized due to a side event.
-        if let Some(idx) = self.history_cells.iter().rposition(|c| {
-            c.as_any()
+        if let Some(idx) = self.history_cells.iter().enumerate().rev()
+            .take_while(|(_, cell)| cell.kind() != history_cell::HistoryCellType::User)
+            .find_map(|(idx, cell)| cell.as_any()
                 .downcast_ref::<history_cell::AssistantMarkdownCell>()
-                .is_some()
-        }) {
+                .map(|answer| (idx, answer)))
+            .filter(|(_, answer)| Self::can_merge_answer_identities(id.as_deref(), answer.stream_id()))
+            .map(|(idx, _)| idx)
+        {
             // Replace the tail finalized assistant cell if the new content is identical OR
             // a small revision that merely adds leading/trailing context. Otherwise append a
             // new assistant message so distinct replies remain separate.

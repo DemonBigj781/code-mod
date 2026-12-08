@@ -1,6 +1,22 @@
 use super::*;
 
 impl ChatWidget<'_> {
+    pub(in super::super) fn replay_message_text(content: &[ContentItem]) -> String {
+        let mut text = String::new();
+        for item in content {
+            match item {
+                ContentItem::OutputText { text: part } | ContentItem::InputText { text: part } => {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(part);
+                }
+                ContentItem::InputImage { .. } => {}
+            }
+        }
+        text.trim().to_owned()
+    }
+
     /// Render a single recorded `ResponseItem` into history without executing tools
     pub(in super::super) fn render_replay_item(&mut self, item: ResponseItem) {
         match item {
@@ -15,20 +31,8 @@ impl ChatWidget<'_> {
                 {
                     return;
                 }
-                let mut text = String::new();
-                for c in content {
-                    match c {
-                        ContentItem::OutputText { text: t }
-                        | ContentItem::InputText { text: t } => {
-                            if !text.is_empty() {
-                                text.push('\n');
-                            }
-                            text.push_str(&t);
-                        }
-                        ContentItem::InputImage { .. } => {}
-                    }
-                }
-                let text = text.trim();
+                let replay_text = Self::replay_message_text(&content);
+                let text = replay_text.as_str();
                 if text.is_empty() {
                     return;
                 }
@@ -54,7 +58,9 @@ impl ChatWidget<'_> {
                     {
                         let normalized_existing =
                             Self::normalize_text(existing.markdown());
-                        if normalized_existing == normalized_new {
+                        if Self::can_merge_answer_identities(message_id.as_deref(), existing.stream_id())
+                            && normalized_existing == normalized_new
+                        {
                             tracing::debug!(
                                 "replay: skipping duplicate assistant message"
                             );

@@ -13,6 +13,7 @@ use super::truncation::{truncate_middle_bytes, TRUNCATION_MARKER};
 use std::sync::RwLock as StdRwLock;
 
 mod operator_inbox;
+mod response_handoff;
 use operator_inbox::OperatorInbox;
 
 pub(super) const MAX_EVENT_SEQ_SUB_IDS: usize = 1024;
@@ -1545,11 +1546,6 @@ impl Session {
         }
     }
 
-    pub fn queue_user_input(&self, queued: QueuedUserInput) {
-        let state = crate::codex::lock_or_panic!(self.state);
-        state.pending_user_input.push(queued);
-    }
-
     pub(crate) fn has_pending_operator_input(&self) -> bool {
         !crate::codex::lock_or_panic!(self.state).pending_user_input.is_empty()
     }
@@ -1674,10 +1670,6 @@ impl Session {
         }
 
         *content = new_content;
-    }
-
-    pub fn pop_next_queued_user_input(&self) -> Option<QueuedUserInput> {
-        crate::codex::lock_or_panic!(self.state).pending_user_input.pop()
     }
 
     /// Queue internal context only while a model turn is still active. Once a final

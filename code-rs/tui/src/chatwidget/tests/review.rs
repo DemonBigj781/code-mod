@@ -4235,3 +4235,25 @@
         assert_eq!(chat.config.model_provider.name, "OpenAI");
         assert_eq!(chat.config.model, "gpt-5.6-sol");
     }
+
+#[test]
+fn response_handoff_ignores_late_abort_from_previous_turn() {
+    use code_core::protocol::{TurnAbortReason, TurnAbortedEvent};
+
+    let mut harness = ChatWidgetHarness::new();
+    for id in ["old-turn", "new-turn"] {
+        harness.handle_event(Event {
+            id: id.into(),
+            event_seq: 0,
+            msg: EventMsg::TaskStarted,
+            order: None,
+        });
+    }
+    harness.handle_event(Event {
+        id: "old-turn".into(),
+        event_seq: 1,
+        msg: EventMsg::TurnAborted(TurnAbortedEvent { reason: TurnAbortReason::Replaced }),
+        order: None,
+    });
+    harness.with_chat(|chat| assert!(chat.active_task_ids.contains("new-turn")));
+}

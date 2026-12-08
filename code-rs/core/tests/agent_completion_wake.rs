@@ -279,3 +279,65 @@ async fn background_shell_completion_after_final_does_not_start_new_turn() {
         "late background shell completion must not issue another model request"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn response_handoff_starts_one_queued_prompt_without_another_submit() {
+    let code_home = TempDir::new().unwrap();
+    let project_dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let item = json!({
+        "type": "response.output_item.done",
+        "item": {
+            "type": "message", "id": "queue-answer", "role": "assistant",
+            "phase": "final_answer",
+            "content": [{"type": "output_text", "text": "queued answer"}],
+        }
+    });
+    let done = json!({
+        "type": "response.completed",
+        "response": {"id": "queue-response", "usage": {
+            "input_tokens": 0, "output_tokens": 0, "total_tokens": 0,
+            "input_tokens_details": null, "output_tokens_details": null
+        }}
+    });
+    let body = format!("event: response.output_item.done\ndata: {item}\n\nevent: response.completed\ndata: {done}\n\n");
+    Mock::given(method("POST"))
+        .and(path_regex(".*/responses$"))
+        .respond_with(sse_response(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut config = load_default_config_for_test(&code_home);
+    config.cwd = project_dir.path().to_path_buf();
+    config.approval_policy = AskForApproval::Never;
+    config.sandbox_policy = SandboxPolicy::DangerFullAccess;
+    config.model = "gpt-5.1-codex".into();
+    let mut provider = built_in_model_providers(None)["openai"].clone();
+    provider.base_url = Some(format!("{}/v1", server.uri()));
+    config.model_provider = provider;
+    let manager = ConversationManager::with_auth(CodexAuth::from_api_key("Test API Key"));
+    let conversation = manager.new_conversation(config).await.unwrap().conversation;
+
+    conversation.submit(Op::QueueUserInput {
+        items: vec![code_core::protocol::InputItem::Text { text: "start once".into() }],
+    }).await.unwrap();
+    let started = timeout(Duration::from_secs(10), async {
+        let mut started = Vec::new();
+        loop {
+            let event = conversation.next_event().await.unwrap();
+            match event.msg {
+                EventMsg::TaskStarted => started.push(event.id),
+                EventMsg::TaskComplete(complete) => {
+                    assert_eq!(complete.last_agent_message.as_deref(), Some("queued answer"));
+                    assert_eq!(started.as_slice(), &[event.id]);
+                    return started;
+                }
+                _ => {}
+            }
+        }
+    }).await.expect("queued prompt should finish without a second submit");
+    assert_eq!(started.len(), 1);
+    server.verify().await;
+}
