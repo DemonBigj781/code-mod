@@ -1861,6 +1861,12 @@ pub(crate) async fn handle_container_exec_with_params_and_wait(
             None
         };
 
+        let execution_started_ms = super::exec::command_timing_ms();
+        tracing::info!(
+            session_id = %artifact_session_id, submission_id = %sub_id_for_events, request_ordinal = attempt_req_for_task,
+            call_id = %call_id_for_events, monotonic_ms = execution_started_ms,
+            "command_timing execution_started"
+        );
         let start = std::time::Instant::now();
         let res = {
             #[cfg(unix)]
@@ -1912,6 +1918,7 @@ pub(crate) async fn handle_container_exec_with_params_and_wait(
             }
         };
 
+        let execution_finished_ms = super::exec::command_timing_ms();
         // Normalize to ExecToolCallOutput
         let (out, exit_code) = match res {
             Ok(o) => { let exit = o.exit_code; (o, exit) },
@@ -1932,6 +1939,13 @@ pub(crate) async fn handle_container_exec_with_params_and_wait(
             }
         };
 
+        tracing::info!(
+            session_id = %artifact_session_id, submission_id = %sub_id_for_events, request_ordinal = attempt_req_for_task,
+            call_id = %call_id_for_events, monotonic_ms = execution_finished_ms,
+            execution_wall_ms = execution_finished_ms.saturating_sub(execution_started_ms),
+            runtime_ms = out.duration.as_millis() as u64, exit_code,
+            "command_timing execution_finished"
+        );
         // Emit END event directly
         let end_msg = EventMsg::ExecCommandEnd(ExecCommandEndEvent {
             call_id: call_id_for_events.clone(),

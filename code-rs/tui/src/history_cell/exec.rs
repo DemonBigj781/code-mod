@@ -647,10 +647,12 @@ impl ExecCell {
             }
         };
 
-        pre.insert(
-            0,
-            super::formatting::usage_age_line("Command", self.record.started_at),
-        );
+        let mut heading = super::formatting::usage_age_line("Command", self.record.started_at);
+        heading.spans.push(Span::raw(exec_timing_suffix(
+            self.record.started_at,
+            self.record.completed_at,
+        )));
+        pre.insert(0, heading);
 
         if self.output.is_some() {
             let extra_lines = self.wait_extras(&wait_state);
@@ -837,6 +839,20 @@ impl ExecCell {
     }
 }
 
+// Use the timestamps on the existing execution record, not redraw time.
+fn exec_timing_suffix(start: SystemTime, end: Option<SystemTime>) -> String {
+    let format = |time: SystemTime| {
+        chrono::DateTime::<chrono::Local>::from(time)
+            .format("%H:%M:%S%.3f")
+            .to_string()
+    };
+    let mut timing = format!(" · Started {}", format(start));
+    if let Some(end) = end {
+        timing.push_str(&format!(" · Finished {}", format(end)));
+    }
+    timing
+}
+
 fn chunk_from_text(text: &str) -> Vec<ExecStreamChunk> {
     if text.is_empty() {
         Vec::new()
@@ -964,14 +980,37 @@ mod tests {
         record.started_at = SystemTime::now()
             .checked_sub(Duration::from_secs(7_200))
             .expect("two hours before now");
+        record.completed_at = Some(record.started_at + Duration::from_millis(4));
         let cell = ExecCell::from_record(record);
         let lines = cell.display_lines();
 
-        assert_eq!(line_to_plain_text(&lines[0]), "Command used 2 hours ago");
+        let heading = line_to_plain_text(&lines[0]);
+        assert!(heading.starts_with("Command used 2 hours ago · Started "));
+        assert!(heading.contains(" · Finished "));
         assert!(
             line_to_plain_text(&lines[1]).contains("echo hi"),
             "command should immediately follow its usage timestamp"
         );
+    }
+
+    #[test]
+    fn command_timing_uses_recorded_events_and_does_not_guess_finish() {
+        let mut record = build_exec_record(vec!["sleep".into(), "1".into()], Vec::new(), None);
+        record.started_at = SystemTime::UNIX_EPOCH + Duration::from_millis(1_767_000_000_123);
+        let finish = record.started_at + Duration::from_millis(456);
+        let mut cell = ExecCell::from_record(record.clone());
+        let running = line_to_plain_text(&cell.display_lines()[0]);
+        assert!(running.contains(" · Started "));
+        assert!(running.ends_with(".123"));
+        assert!(!running.contains("Finished"));
+
+        record.completed_at = Some(finish);
+        record.status = ExecStatus::Error;
+        record.exit_code = Some(1);
+        cell.sync_from_record(&record);
+        let finished = line_to_plain_text(&cell.display_lines()[0]);
+        assert!(finished.contains(".123 · Finished "));
+        assert!(finished.ends_with(".579"));
     }
 
     #[test]

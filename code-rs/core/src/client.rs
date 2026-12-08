@@ -317,6 +317,7 @@ pub struct ModelClient {
     verbosity: TextVerbosityConfig,
     debug_logger: Arc<Mutex<DebugLogger>>,
     openrouter_free_router: Option<Arc<OpenRouterFreeRouter>>,
+    context_tracker: Arc<Mutex<crate::context_metrics::ContextTracker>>,
 }
 
 impl Clone for ModelClient {
@@ -339,6 +340,7 @@ impl Clone for ModelClient {
             verbosity: self.verbosity,
             debug_logger: Arc::clone(&self.debug_logger),
             openrouter_free_router: self.openrouter_free_router.clone(),
+            context_tracker: Arc::clone(&self.context_tracker),
         }
     }
 }
@@ -378,7 +380,18 @@ impl ModelClient {
             verbosity: effective_verbosity,
             debug_logger,
             openrouter_free_router,
+            context_tracker: Arc::default(),
         }
+    }
+
+    pub(crate) fn observe_logical_context(
+        &self,
+        prompt: &Prompt,
+    ) -> Option<crate::context_metrics::ContextDelta> {
+        if !tracing::enabled!(target: "code_core::context_metrics", tracing::Level::DEBUG) {
+            return None;
+        }
+        self.context_tracker.lock().ok()?.observe(prompt.input.iter().chain(&prompt.status_items))
     }
 
     fn active_ws_version_for_prompt(&self, prompt: &Prompt) -> Option<ResponsesWebsocketVersion> {

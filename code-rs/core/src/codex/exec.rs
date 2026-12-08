@@ -2,6 +2,12 @@ use super::*;
 use super::session::{HookGuard, RunningExecMeta};
 use code_protocol::models::SandboxPermissions;
 
+/// Monotonic, process-local clock shared by the model and execution markers.
+pub(in crate::codex) fn command_timing_ms() -> u64 {
+    static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
 fn synthetic_exec_end_payload(cancelled: bool) -> (i32, String) {
     if cancelled {
         (130, "Command cancelled by user.".to_owned())
@@ -595,8 +601,14 @@ impl Session {
         )
         .await;
 
+        let execution_started_ms = command_timing_ms();
+        tracing::info!(
+            session_id = %self.id, submission_id = %sub_id, request_ordinal = order_ctx.attempt_req,
+            call_id = %call_id, monotonic_ms = execution_started_ms, "command_timing execution_started"
+        );
         let result = process_exec_tool_call(params, sandbox_type, sandbox_policy, sandbox_cwd, code_linux_sandbox_exe, stdout_stream)
         .await;
+        let execution_finished_ms = command_timing_ms();
 
         let output_stderr;
         let borrowed: &ExecToolCallOutput = match &result {
@@ -614,6 +626,13 @@ impl Session {
                 &output_stderr
             }
         };
+        tracing::info!(
+            session_id = %self.id, submission_id = %sub_id, request_ordinal = order_ctx.attempt_req,
+            call_id = %call_id, monotonic_ms = execution_finished_ms,
+            execution_wall_ms = execution_finished_ms.saturating_sub(execution_started_ms),
+            runtime_ms = borrowed.duration.as_millis() as u64, exit_code = borrowed.exit_code,
+            "command_timing execution_finished"
+        );
         self.on_exec_command_end(
             turn_diff_tracker,
             &sub_id,

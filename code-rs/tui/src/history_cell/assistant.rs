@@ -117,7 +117,13 @@ impl AssistantMarkdownCell {
         if let Some(usage) = self.state.token_usage.as_ref() {
             spans.push(Span::styled(SEP_DOT, dim));
             spans.push(Span::styled(
-                format!("in:{} out:{}", usage.input_tokens, usage.output_tokens),
+                format!(
+                    "in:{} cached:{} uncached:{} out:{}",
+                    usage.input_tokens,
+                    usage.cached_input(),
+                    usage.non_cached_input(),
+                    usage.output_tokens,
+                ),
                 dim,
             ));
         }
@@ -149,7 +155,13 @@ impl AssistantMarkdownCell {
         if let Some(usage) = self.state.token_usage.as_ref() {
             header_spans.push(Span::styled(SEP_DOT, dim));
             header_spans.push(Span::styled(
-                format!("in:{} out:{}", usage.input_tokens, usage.output_tokens),
+                format!(
+                    "in:{} cached:{} uncached:{} out:{}",
+                    usage.input_tokens,
+                    usage.cached_input(),
+                    usage.non_cached_input(),
+                    usage.output_tokens,
+                ),
                 dim,
             ));
         }

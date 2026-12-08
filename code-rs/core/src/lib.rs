@@ -20,6 +20,7 @@ mod auto_drive_pid;
 mod chat_completions;
 mod client;
 mod client_common;
+mod context_metrics;
 pub mod codex;
 mod code_conversation;
 mod bridge_client;

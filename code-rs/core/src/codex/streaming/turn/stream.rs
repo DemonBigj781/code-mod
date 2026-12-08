@@ -28,6 +28,11 @@ pub(super) async fn try_run_turn(
 
     sess.report_response_phase(sub_id, crate::protocol::TaskLifecyclePhase::WaitingForModel).await;
     let mut turn_latency_guard = TurnLatencyGuard::new(sess, attempt_req, prompt.as_ref());
+    let request_started_ms = crate::codex::exec::command_timing_ms();
+    tracing::info!(
+        session_id = %sess.id, submission_id = %sub_id, request_ordinal = attempt_req,
+        monotonic_ms = request_started_ms, "command_timing model_request_started"
+    );
     let opened = tokio::select! {
         biased;
         () = sess.wait_for_operator_input(), if yield_to_operator => {
@@ -49,6 +54,7 @@ pub(super) async fn try_run_turn(
         }
     };
 
+    let context_delta = sess.client.observe_logical_context(prompt.as_ref());
     let mut pending_tool_calls: Vec<PendingToolCall> = Vec::new();
     let mut answer_ids = AssistantOutputIds::default();
     loop {
@@ -107,6 +113,21 @@ pub(super) async fn try_run_turn(
                 }
 
                 if is_tool_call {
+                    let received_ms = crate::codex::exec::command_timing_ms();
+                    let call_id = match &item {
+                        ResponseItem::FunctionCall { call_id, .. }
+                        | ResponseItem::CustomToolCall { call_id, .. } => Some(call_id.as_str()),
+                        ResponseItem::LocalShellCall { call_id, id, .. } =>
+                            call_id.as_deref().or(id.as_deref()),
+                        _ => None,
+                    };
+                    tracing::info!(
+                        session_id = %sess.id, submission_id = %sub_id, request_ordinal = attempt_req,
+                        call_id = ?call_id, output_index = ?output_index,
+                        monotonic_ms = received_ms, request_to_tool_ms =
+                            received_ms.saturating_sub(request_started_ms),
+                        "command_timing model_tool_received"
+                    );
                     let output_pos = output.len();
                     // Persist finalized tool call items so retries can re-seed them if the
                     // stream disconnects before `response.completed`.
@@ -171,6 +192,11 @@ pub(super) async fn try_run_turn(
                 response_id: _,
                 token_usage,
             } => {
+                tracing::info!(
+                    session_id = %sess.id, submission_id = %sub_id, request_ordinal = attempt_req,
+                    monotonic_ms = crate::codex::exec::command_timing_ms(),
+                    "command_timing model_stream_completed"
+                );
                 let (new_info, rate_limits, should_emit);
                 {
                     let mut state = crate::codex::lock_or_panic!(sess.state);
@@ -198,6 +224,10 @@ pub(super) async fn try_run_turn(
                         .ok();
                 }
 
+                if let Some(delta) = context_delta.as_ref() {
+                    delta.log(sub_id, attempt_req, token_usage.as_ref());
+                }
+
                 if let Some(usage) = token_usage.as_ref()
                     && let Some(ctx) = account_usage_context(sess) {
                         let usage_home = ctx.code_home.clone();
@@ -218,6 +248,11 @@ pub(super) async fn try_run_turn(
                     }
 
                 if !pending_tool_calls.is_empty() {
+                    tracing::info!(
+                        session_id = %sess.id, submission_id = %sub_id, request_ordinal = attempt_req,
+                        monotonic_ms = crate::codex::exec::command_timing_ms(),
+                        pending_tools = pending_tool_calls.len(), "command_timing tool_dispatch_batch"
+                    );
                     let results = crate::tools::scheduler::dispatch_pending_tool_calls(
                         sess,
                         turn_diff_tracker,
