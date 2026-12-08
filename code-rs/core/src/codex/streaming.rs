@@ -1,6 +1,5 @@
 use super::*;
 use super::session::{
-    QueuedUserInput,
     State,
     TurnScratchpad,
     WaitInterruptReason,

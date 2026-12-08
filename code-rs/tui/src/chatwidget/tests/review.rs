@@ -4238,7 +4238,7 @@
 
 #[test]
 fn response_handoff_ignores_late_abort_from_previous_turn() {
-    use code_core::protocol::{TurnAbortReason, TurnAbortedEvent};
+    use code_protocol::protocol::{TurnAbortReason, TurnAbortedEvent};
 
     let mut harness = ChatWidgetHarness::new();
     for id in ["old-turn", "new-turn"] {
