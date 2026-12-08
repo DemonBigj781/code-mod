@@ -97,7 +97,7 @@ run_suite() {
             if [ "$1" = core ]; then
                 set -- tab_isolation session_history_worker fallback_memory_watchdog ssh_registry operator_tool agent_ response_identity response_journal
             else
-                set -- compact_offline compaction_order checked_in_codex_schema_matches_generated
+                set -- compact_offline compaction_order checked_in_codex_schema_matches_generated emergency_handoff build_emergency_compacted_history
             fi
             for test_filter do
                 ape_cargo -p code-core --lib --no-default-features \

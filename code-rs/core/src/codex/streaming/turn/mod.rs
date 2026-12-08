@@ -448,8 +448,7 @@ async fn run_turn_attempts(
             Err(CodexErr::QuotaExceeded) => return Err(CodexErr::QuotaExceeded),
             Err(e) => {
                 // Detect context-window overflow and auto-run a compact summarization once
-                if !did_auto_compact
-                    && let CodexErr::Stream(msg, _maybe_delay, _req_id) = &e {
+                if let CodexErr::Stream(msg, _maybe_delay, _req_id) = &e {
                         let lower = msg.to_ascii_lowercase();
                         let looks_like_context_overflow =
                             lower.contains("exceeds the context window")
@@ -463,6 +462,10 @@ async fn run_turn_attempts(
                                         || lower.contains("too long")));
 
                         if looks_like_context_overflow {
+                            if did_auto_compact {
+                                drain_scratchpad_into_attempt(&mut attempt_input, output);
+                                return Err(e);
+                            }
                             did_auto_compact = true;
                             sess
                                 .notify_stream_error(
@@ -487,28 +490,37 @@ async fn run_turn_attempts(
                                 .await
                             };
 
+                            if compacted_history.is_empty() {
+                                drain_scratchpad_into_attempt(&mut attempt_input, output);
+                                let (delay, request_id) = match e {
+                                    CodexErr::Stream(_, delay, request_id) => (delay, request_id),
+                                    _ => unreachable!("guarded by the stream error above"),
+                                };
+                                return Err(CodexErr::Stream(
+                                    compact::COMPACTION_REQUIRED_MESSAGE.to_owned(),
+                                    delay,
+                                    request_id,
+                                ));
+                            }
+
                             // Reset any partial attempt state and rebuild the request payload using the
                             // newly compacted history plus the current user turn items.
                             sess.clear_scratchpad();
 
-                            if compacted_history.is_empty() {
-                                attempt_input = input.clone();
-                            } else {
-                                let mut rebuilt = compacted_history;
-                                if let Some(initial_item) = initial_user_item.clone() {
-                                    rebuilt.push(initial_item);
-                                }
-                                if !pending_input_tail.is_empty() {
-                                    let reconciled_tail = reconcile_pending_tool_outputs(
-                                        &pending_input_tail,
-                                        &rebuilt,
-                                        &previous_input_snapshot,
-                                    );
-                                    rebuilt.extend(reconciled_tail);
-                                }
-                                input = rebuilt.clone();
-                                attempt_input = rebuilt;
+                            let mut rebuilt = compacted_history;
+                            if let Some(initial_item) = initial_user_item.clone() {
+                                rebuilt.push(initial_item);
                             }
+                            if !pending_input_tail.is_empty() {
+                                let reconciled_tail = reconcile_pending_tool_outputs(
+                                    &pending_input_tail,
+                                    &rebuilt,
+                                    &previous_input_snapshot,
+                                );
+                                rebuilt.extend(reconciled_tail);
+                            }
+                            input = rebuilt.clone();
+                            attempt_input = rebuilt;
                             continue;
                         }
                     }

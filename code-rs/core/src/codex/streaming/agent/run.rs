@@ -241,6 +241,14 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                 sess.replace_history(rebuilt);
                 pending_input_tail.clear();
                 did_proactive_compact_this_iteration = true;
+            } else {
+                // The next tool round requires a smaller context. Do not send
+                // another model request with the unchanged history.
+                let event = sess.make_event(&sub_id, EventMsg::Error(ErrorEvent {
+                    message: compact::COMPACTION_REQUIRED_MESSAGE.to_owned(),
+                }));
+                sess.send_event(event).await;
+                break;
             }
             auto_compact_pending = false;
         }
@@ -479,27 +487,26 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                         did_proactive_compact_this_iteration = true;
                         // Choose between local and remote compact based on auth mode,
                         // matching upstream codex-rs behavior
-                        if compact::should_use_remote_compact_task(&sess) {
-                            let _ = run_inline_remote_auto_compact_task(
+                        let compacted_history = if compact::should_use_remote_compact_task(&sess) {
+                            run_inline_remote_auto_compact_task(
                                 Arc::clone(&sess),
                                 Arc::clone(&turn_context),
                                 Vec::new(),
                             )
-                            .await;
+                            .await
                         } else {
-                            let _ = compact::run_inline_auto_compact_task(
+                            compact::run_inline_auto_compact_task(
                                 Arc::clone(&sess),
                                 Arc::clone(&turn_context),
                             )
-                            .await;
+                            .await
+                        };
+                        // With unchanged history, finish the reply already produced.
+                        // Restarting the loop would only resend the same context.
+                        if !compacted_history.is_empty() {
+                            continue;
                         }
-
-                        // Restart this loop with the newly compacted history so the
-                        // next turn can see the trimmed conversation state.
-                        continue;
-                    }
-
-                    if !auto_compact_pending {
+                    } else {
                         auto_compact_pending = true;
                     }
                 }

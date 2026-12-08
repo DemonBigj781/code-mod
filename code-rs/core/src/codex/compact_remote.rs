@@ -77,26 +77,43 @@ async fn report_remote_compaction_fallback(sess: &Session, sub_id: &str, err: &C
     sess.send_event(event).await;
 }
 
+// Manual and automatic compaction use the same terminal outcome. A fallback
+// that keeps history unchanged is not a successful compaction.
+async fn compact_remote_or_offline(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    sub_id: &str,
+    extra_input: Vec<InputItem>,
+) -> CodexResult<Vec<ResponseItem>> {
+    match run_remote_compact_task_inner(sess, turn_context, sub_id, extra_input).await {
+        Err(err) if should_fallback_to_local_compaction(&err) => {
+            report_remote_compaction_fallback(sess, sub_id, &err).await;
+            Ok(super::compact::run_offline_compaction_with_handoff(sess, turn_context, sub_id).await)
+        }
+        outcome => outcome,
+    }
+}
+
+async fn report_compaction_failure(sess: &Session, sub_id: &str, err: &CodexErr) {
+    let event = sess.make_event(
+        sub_id,
+        EventMsg::Error(ErrorEvent {
+            message: format!("Compaction did not complete: {err}"),
+        }),
+    );
+    sess.send_event(event).await;
+}
+
 pub(super) async fn run_inline_remote_auto_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
     extra_input: Vec<InputItem>,
 ) -> Vec<ResponseItem> {
     let sub_id = sess.next_internal_sub_id();
-    match run_remote_compact_task_inner(&sess, &turn_context, &sub_id, extra_input).await {
+    match compact_remote_or_offline(&sess, &turn_context, &sub_id, extra_input).await {
         Ok(history) => history,
-        Err(err) if should_fallback_to_local_compaction(&err) => {
-            report_remote_compaction_fallback(&sess, &sub_id, &err).await;
-            super::compact_offline::run(&sess, &sub_id).await
-        }
         Err(err) => {
-            let event = sess.make_event(
-                &sub_id,
-                EventMsg::Error(ErrorEvent {
-                    message: format!("remote compact failed: {err}"),
-                }),
-            );
-            sess.send_event(event).await;
+            report_compaction_failure(&sess, &sub_id, &err).await;
             Vec::new()
         }
     }
@@ -108,32 +125,13 @@ pub(super) async fn run_remote_compact_task(
     sub_id: String,
     extra_input: Vec<InputItem>,
 ) -> CodexResult<()> {
-    match run_remote_compact_task_inner(&sess, &turn_context, &sub_id, extra_input).await {
-        Ok(_history) => {
-            // Mirror local compaction behaviour: clear the running task when the
-            // compaction finished successfully so the UI can unblock.
-            sess.revoke_deno_turn_permissions().await;
-            sess.remove_task(&sub_id);
-            Ok(())
-        }
-        Err(err) if should_fallback_to_local_compaction(&err) => {
-            report_remote_compaction_fallback(&sess, &sub_id, &err).await;
-            super::compact_offline::run(&sess, &sub_id).await;
-            sess.revoke_deno_turn_permissions().await;
-            sess.remove_task(&sub_id);
-            Ok(())
-        }
-        Err(err) => {
-            let event = sess.make_event(
-                &sub_id,
-                EventMsg::Error(ErrorEvent {
-                    message: err.to_string(),
-                }),
-            );
-            sess.send_event(event).await;
-            Err(err)
-        }
+    let result = compact_remote_or_offline(&sess, &turn_context, &sub_id, extra_input).await;
+    if let Err(err) = &result {
+        report_compaction_failure(&sess, &sub_id, err).await;
     }
+    sess.revoke_deno_turn_permissions().await;
+    sess.remove_task(&sub_id);
+    result.map(|_| ())
 }
 
 async fn run_remote_compact_task_inner(

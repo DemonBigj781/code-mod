@@ -49,6 +49,9 @@ const COMPACT_IMAGE_URL_MAX_BYTES: usize = 512;
 const MAX_COMPACTION_SNIPPETS: usize = 12;
 const COMPACT_STREAM_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_COMPACT_CONTEXT_OVERFLOW_TRIMS: usize = 32;
+pub(super) const COMPACTION_REQUIRED_MESSAGE: &str =
+    "Context could not be reduced. Work so far was kept; start a fresh chat with a short handoff.";
+
 const MAX_COMPACT_USAGE_LIMIT_RETRIES: usize = 2;
 const COMPACTION_EMERGENCY_MESSAGE: &str = "Compaction failed: the conversation history is too large to compact within the model's context limits. The history has been reduced to bounded recent context to prevent further errors. Start a new session or manually reduce context if more history is required.";
 
@@ -193,13 +196,27 @@ pub(super) fn spawn_compact_task(
     sess.set_task(task);
 }
 
+pub(super) async fn run_offline_compaction_with_handoff(
+    sess: &Arc<Session>,
+    turn_context: &TurnContext,
+    sub_id: &str,
+) -> Vec<ResponseItem> {
+    let replacement = super::compact_offline::run(sess, sub_id).await;
+    if !replacement.is_empty() {
+        return replacement;
+    }
+    apply_emergency_compaction_fallback(
+        sess, turn_context, sub_id, "Using a bounded local handoff.",
+    ).await
+}
+
 pub(super) async fn run_inline_auto_compact_task(
     sess: Arc<Session>,
     turn_context: Arc<TurnContext>,
 ) -> Vec<ResponseItem> {
     let sub_id = sess.next_internal_sub_id();
     if sess.compaction_order == crate::config::CompactionOrder::LocalFirst {
-        return super::compact_offline::run(&sess, &sub_id).await;
+        return run_offline_compaction_with_handoff(&sess, &turn_context, &sub_id).await;
     }
     let prompt_text = resolve_compact_prompt_text(turn_context.compact_prompt_override.as_deref());
     let input = vec![InputItem::Text { text: prompt_text.clone() }];
@@ -215,7 +232,7 @@ pub(super) async fn run_compact_task(
     let start_event = sess.make_event(&sub_id, EventMsg::TaskStarted);
     sess.send_event(start_event).await;
     let compaction_result = if sess.compaction_order == crate::config::CompactionOrder::LocalFirst {
-        super::compact_offline::run(&sess, &sub_id).await;
+        run_offline_compaction_with_handoff(&sess, &turn_context, &sub_id).await;
         sess.revoke_deno_turn_permissions().await;
         sess.remove_task(&sub_id);
         Ok(())
@@ -275,6 +292,12 @@ pub(super) async fn apply_emergency_compaction_fallback(
     let initial_context = sess.build_initial_context(turn_context);
     let emergency_history =
         build_emergency_compacted_history(initial_context, &source_history, &message);
+    // Append a checkpoint rather than rewriting the transcript. On resume,
+    // rebuild model context from the handoff, not the full source transcript.
+    sess.persist_rollout_items(&[RolloutItem::Compacted(CompactedItem {
+        message: COMPACTION_CHECKPOINT_MESSAGE.to_owned(),
+        replacement_history: Some(emergency_history.clone()),
+    })]).await;
     sess.replace_history(emergency_history.clone());
     {
         let mut state = crate::codex::lock_or_panic!(sess.state);
@@ -1039,8 +1062,34 @@ pub(crate) fn build_emergency_compacted_history(
     source_history: &[ResponseItem],
     warning_message: &str,
 ) -> Vec<ResponseItem> {
-    let sanitized_history = sanitize_items_for_compact(source_history.to_vec());
-    let snippets = collect_compaction_snippets(&sanitized_history);
+    let mut snippets = Vec::new();
+    // Bounded excerpts only. Tool outputs are quoted as context, not
+    // reconstructed as tool calls or treated as new instructions.
+    for item in source_history.iter().rev() {
+        let (role, text) = match item {
+            ResponseItem::Message { role, content, .. } if role == "user" || role == "assistant" => {
+                let Some(text) = content_items_to_text(content) else { continue };
+                if role == "user" && is_session_prefix_message(&text) {
+                    continue;
+                }
+                (role.as_str(), text)
+            }
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => ("tool (quoted)", output.to_string()),
+            _ => continue,
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        snippets.push(CompactionSnippet {
+            role: role.to_owned(),
+            text: truncate_for_compact(text, 1024),
+        });
+        if snippets.len() == 8 {
+            break;
+        }
+    }
+    snippets.reverse();
     build_compacted_history(initial_context, &snippets, warning_message)
 }
 
@@ -1449,6 +1498,21 @@ mod tests {
 
         assert_eq!(history[0], initial_context[0]);
         assert_eq!(history[1], initial_context[1]);
+    }
+
+    #[test]
+    fn emergency_handoff_is_bounded_and_includes_recent_tool_evidence() {
+        let source = vec![ResponseItem::FunctionCallOutput {
+            call_id: "not-reissued".to_owned(),
+            output: FunctionCallOutputPayload::from_text(format!("Build passed {}", "é".repeat(100_000))),
+        }];
+        let handoff = build_emergency_compacted_history(Vec::new(), &source, "Local handoff");
+        let [ResponseItem::Message { content, .. }] = handoff.as_slice() else {
+            panic!("expected only the summary, not a new tool exchange");
+        };
+        let text = content_items_to_text(content).unwrap();
+        assert!(text.contains("Build passed"));
+        assert!(text.len() < 4096);
     }
 
     #[test]

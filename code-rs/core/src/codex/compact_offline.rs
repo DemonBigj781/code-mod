@@ -75,11 +75,24 @@ pub(super) async fn run(sess: &super::Session, sub_id: &str) -> Vec<ResponseItem
     let history = crate::codex::lock_or_panic!(sess.state).history.contents();
     let Some(replacement) = project(&history) else {
         let event = sess.make_event(sub_id, EventMsg::Error(ErrorEvent {
-            message: "Local compaction found no safe reduction. History kept; no compaction request was sent.".to_owned(),
+            message: "Offline compaction found no eligible older replies. Preparing a short local handoff.".to_owned(),
         }));
         sess.send_event(event).await;
         return Vec::new();
     };
+    let folded = history.iter().zip(&replacement).filter(|(before, after)| {
+        match (before, after) {
+            (
+                ResponseItem::Message { content: before, .. },
+                ResponseItem::Message { content: after, .. },
+            ) => match (before.as_slice(), after.as_slice()) {
+                ([ContentItem::OutputText { text: before }], [ContentItem::OutputText { text: after }]) => before.len() > after.len(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }).count();
+    tracing::debug!(input_items = history.len(), folded, "offline compaction reduced old assistant prose");
     // Append a checkpoint using the existing replay format, never rewrite the original rollout.
     sess.persist_rollout_items(&[RolloutItem::Compacted(CompactedItem {
         message: CHECKPOINT.to_owned(),
@@ -93,6 +106,18 @@ pub(super) async fn run(sess: &super::Session, sub_id: &str) -> Vec<ResponseItem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_compaction_does_not_claim_a_reduction_for_protected_history() {
+        let history = vec![ResponseItem::Message {
+            id: None,
+            role: "user".to_owned(),
+            content: vec![ContentItem::InputText { text: "private instructions ".repeat(1_000) }],
+            end_turn: None,
+            phase: None,
+        }; KEEP_RECENT + 1];
+        assert!(project(&history).is_none());
+    }
 
     #[test]
     fn offline_fold_reduces_large_utf8_assistant_prose() {
