@@ -1840,6 +1840,7 @@ dependencies = [
  "askama",
  "assert_cmd",
  "async-channel",
+ "async-stream",
  "async-trait",
  "base64 0.22.1",
  "billion-context",
