@@ -427,18 +427,26 @@ fn normalize_image_data_urls_in_input(input: &mut [ResponseItem]) {
         match item {
             ResponseItem::Message { content, .. } => {
                 for content_item in content.iter_mut() {
-                    if let ContentItem::InputImage { image_url } = content_item {
-                        normalize_image_data_url(image_url);
+                    if let ContentItem::InputImage { image_url } = content_item
+                        && !normalize_image_data_url(image_url)
+                    {
+                        *content_item = ContentItem::InputText {
+                            text: UNPROCESSABLE_IMAGE_PLACEHOLDER.to_owned(),
+                        };
                     }
                 }
             }
-            ResponseItem::FunctionCallOutput { output, .. } => {
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => {
                 if let Some(content_items) = output.content_items_mut() {
                     for content_item in content_items.iter_mut() {
                         if let FunctionCallOutputContentItem::InputImage { image_url, .. } =
                             content_item
+                            && !normalize_image_data_url(image_url)
                         {
-                            normalize_image_data_url(image_url);
+                            *content_item = FunctionCallOutputContentItem::InputText {
+                                text: UNPROCESSABLE_IMAGE_PLACEHOLDER.to_owned(),
+                            };
                         }
                     }
                 }
@@ -448,17 +456,24 @@ fn normalize_image_data_urls_in_input(input: &mut [ResponseItem]) {
     }
 }
 
-fn normalize_image_data_url(image_url: &mut String) {
-    if !image_url.starts_with("data:image/") {
-        return;
-    }
+const UNPROCESSABLE_IMAGE_PLACEHOLDER: &str =
+    "[image omitted: Code could not prepare it for upload; attach a smaller valid JPG or PNG]";
 
+/// Pass through remote URLs without fetching them; never re-send embedded bytes
+/// that could not be decoded and sized locally.
+fn normalize_image_data_url(image_url: &mut String) -> bool {
+    if !image_url.starts_with("data:") {
+        return true;
+    }
     match code_utils_image::load_data_url_and_resize_to_fit(image_url) {
-        Ok(image) => *image_url = image.into_data_url(),
-        Err(error) => tracing::warn!(
-            %error,
-            "failed to normalize embedded image before provider request; preserving original payload"
-        ),
+        Ok(image) => {
+            *image_url = image.into_data_url();
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "omitting embedded image that could not be prepared for upload");
+            false
+        }
     }
 }
 
@@ -512,12 +527,16 @@ pub(crate) fn rewrite_image_generation_calls_for_input(input: &mut Vec<ResponseI
                 } else {
                     format!("data:image/png;base64,{result}")
                 };
-                normalize_image_data_url(&mut image_url);
+                let image = if normalize_image_data_url(&mut image_url) {
+                    ContentItem::InputImage { image_url }
+                } else {
+                    ContentItem::InputText { text: UNPROCESSABLE_IMAGE_PLACEHOLDER.to_owned() }
+                };
 
                 ResponseItem::Message {
                     id: None,
                     role: "user".to_owned(),
-                    content: vec![ContentItem::InputImage { image_url }],
+                    content: vec![image],
                     end_turn: None,
                     phase: None,
                 }
@@ -777,7 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn formatted_input_preserves_remote_and_invalid_image_urls() {
+    fn formatted_input_preserves_remote_url_and_omits_invalid_data_url() {
         let remote_url = "https://example.com/image.png".to_owned();
         let invalid_data_url = "data:image/png;base64,not-valid-base64".to_owned();
         let prompt = Prompt {
@@ -816,16 +835,26 @@ mod tests {
             })
             .expect("formatted image message");
 
-        assert_eq!(image_urls, vec![remote_url, invalid_data_url]);
+        assert_eq!(image_urls, vec![remote_url]);
+        assert!(formatted.iter().any(|item| matches!(
+            item,
+            ResponseItem::Message { content, .. } if content.iter().any(|item| matches!(
+                item, ContentItem::InputText { text } if text == UNPROCESSABLE_IMAGE_PLACEHOLDER
+            ))
+        )));
     }
 
     #[test]
     fn rewrite_image_generation_calls_for_input_converts_to_user_image_message() {
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&[96], 1, 1, ColorType::L8.into())
+            .expect("encode replay fixture");
         let mut input = vec![ResponseItem::ImageGenerationCall {
             id: "ig_1".to_string(),
             status: "completed".to_string(),
             revised_prompt: None,
-            result: "Zm9v".to_string(),
+            result: BASE64_STANDARD.encode(png),
         }];
 
         rewrite_image_generation_calls_for_input(&mut input);
@@ -838,7 +867,7 @@ mod tests {
                     && matches!(
                         content.first(),
                         Some(ContentItem::InputImage { image_url })
-                            if image_url == "data:image/png;base64,Zm9v"
+                            if image_url.starts_with("data:image/png;base64,")
                     )
         ));
     }

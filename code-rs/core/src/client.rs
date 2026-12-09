@@ -264,6 +264,38 @@ fn is_server_overloaded_error(error: &Error) -> bool {
     )
 }
 
+fn is_permanent_image_rejection(error: &Error) -> bool {
+    fn image_code(code: &str) -> bool {
+        matches!(
+            code,
+            "invalid_image" | "invalid_image_format" | "invalid_base64_image"
+                | "invalid_image_url" | "image_parse_error" | "image_too_large"
+                | "image_file_too_large" | "image_too_small" | "invalid_image_file"
+        )
+    }
+    error.code.as_deref().is_some_and(image_code)
+        || error.r#type.as_deref().is_some_and(image_code)
+        || error.message.as_ref().is_some_and(|message| {
+            let message = message.to_ascii_lowercase();
+            (message.contains("image") || message.contains("megapixel"))
+                && (message.contains("pixel") || message.contains("patch")
+                    || message.contains("dimensions"))
+                && (message.contains("too large") || message.contains("exceed")
+                    || message.contains("at most") || message.contains("maximum")
+                    || message.contains("limit") || message.contains("less than"))
+        })
+}
+
+pub(crate) fn is_http_image_rejection(status: StatusCode, body: &str) -> bool {
+    matches!(status.as_u16(), 400 | 413 | 422)
+        && (serde_json::from_str::<ErrorResponse>(body)
+            .is_ok_and(|body| is_permanent_image_rejection(&body.error))
+            || is_permanent_image_rejection(&Error {
+                r#type: None, code: None, param: None, message: Some(body.to_owned()),
+                plan_type: None, resets_in_seconds: None,
+            }))
+}
+
 fn is_reasoning_summary_rejected(error: &Error) -> bool {
     let param_matches = matches!(error.param.as_deref(), Some("reasoning.summary"));
     let code_matches = matches!(error.code.as_deref(), Some("unsupported_value"));
@@ -658,6 +690,7 @@ impl ModelClient {
                         .await
                     {
                         Ok(stream) => Ok(stream),
+                        Err(CodexErr::ImageInputRejected) => Err(CodexErr::ImageInputRejected),
                         Err(err) => {
                             self.websockets_disabled.store(true, Ordering::Relaxed);
                             warn!(
@@ -685,6 +718,7 @@ impl ModelClient {
                     .await
                 {
                     Ok(stream) => Ok(stream),
+                    Err(CodexErr::ImageInputRejected) => Err(CodexErr::ImageInputRejected),
                     Err(err) => {
                         self.websockets_disabled.store(true, Ordering::Relaxed);
                         warn!(
@@ -719,6 +753,7 @@ impl ModelClient {
                 .await
                 {
                     Ok(stream) => stream,
+                    Err(CodexErr::ImageInputRejected) => return Err(CodexErr::ImageInputRejected),
                     Err(v1_error) if self.config.model_provider_id == STABLEHORDE_PROVIDER_ID => {
                         warn!(
                             "Stable Horde v1 proxy failed; falling back to v2 direct API: {v1_error}"
@@ -1901,6 +1936,9 @@ impl ModelClient {
                             );
                             let _ = logger.end_request_log(&request_id);
                         }
+                        if is_http_image_rejection(status, &body_text) {
+                            return Err(CodexErr::ImageInputRejected);
+                        }
                         return Err(CodexErr::UnexpectedStatus(UnexpectedResponseError {
                             status,
                             body: body_text,
@@ -2274,14 +2312,23 @@ fn attach_codex_beta_features_header(
 }
 
 fn parse_wrapped_websocket_error_event(payload: &str) -> Option<WrappedWebsocketErrorEvent> {
-    let event: WrappedWebsocketErrorEvent = serde_json::from_str(payload).ok()?;
+    let mut event: WrappedWebsocketErrorEvent = serde_json::from_str(payload).ok()?;
     if event.kind != "error" {
         return None;
+    }
+    // The Responses error event may carry code and message at the top level.
+    if event.error.is_none() {
+        event.error = serde_json::from_str(payload).ok();
     }
     Some(event)
 }
 
 fn map_wrapped_websocket_error_event(event: WrappedWebsocketErrorEvent) -> Option<CodexErr> {
+    if event.status.is_none_or(|status| matches!(status, 400 | 413 | 422))
+        && event.error.as_ref().is_some_and(is_permanent_image_rejection)
+    {
+        return Some(CodexErr::ImageInputRejected);
+    }
     let Some(status) = event.status.and_then(|value| StatusCode::from_u16(value).ok()) else {
         if let Some(error) = event.error {
             let message = error
@@ -2707,6 +2754,12 @@ async fn process_sse<S>(
 
         let sse = match next_event {
             Ok(Some(Ok(sse))) => sse,
+            Ok(Some(Err(eventsource_stream::EventStreamError::Transport(
+                CodexErr::ImageInputRejected,
+            )))) => {
+                let _ = tx_event.send(Err(CodexErr::ImageInputRejected)).await;
+                return;
+            }
             Ok(Some(Err(e))) => {
                 debug!("SSE Error: {e:#}");
                 let event = CodexErr::Stream(
@@ -2804,6 +2857,17 @@ async fn process_sse<S>(
         }
 
         match event.kind.as_str() {
+            "error" => {
+                let rejected = parse_wrapped_websocket_error_event(&sse.data)
+                    .and_then(map_wrapped_websocket_error_event)
+                    .is_some_and(|error| matches!(error, CodexErr::ImageInputRejected))
+                    || serde_json::from_str::<Error>(&sse.data)
+                        .is_ok_and(|error| is_permanent_image_rejection(&error));
+                if rejected {
+                    let _ = tx_event.send(Err(CodexErr::ImageInputRejected)).await;
+                    return;
+                }
+            }
             // Individual output item finalised. Forward immediately so the
             // rest of the agent can stream assistant text/functions *live*
             // instead of waiting for the final `response.completed` envelope.
@@ -3018,6 +3082,8 @@ async fn process_sse<S>(
                                     response_error = Some(CodexErr::QuotaExceeded);
                                 } else if is_server_overloaded_error(&error) {
                                     response_error = Some(CodexErr::ServerOverloaded);
+                                } else if is_permanent_image_rejection(&error) {
+                                    response_error = Some(CodexErr::ImageInputRejected);
                                 } else {
                                     let retry_after = try_parse_retry_after(&error, Utc::now());
                                     let message = error.message.unwrap_or_default();

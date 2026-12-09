@@ -1,3 +1,8 @@
+use futures::StreamExt;
+use std::sync::{Arc, OnceLock};
+
+pub(crate) type DeferredMcpEnd = Arc<OnceLock<(crate::codex::ToolCallCtx, crate::protocol::EventMsg)>>;
+
 use crate::codex::Session;
 use crate::mcp::ids::McpServerId;
 use crate::mcp::policy::server_access_for_turn;
@@ -92,104 +97,84 @@ fn classify_tool_call_parallelism(
     }
 }
 
-pub(crate) async fn dispatch_pending_tool_calls<'a, F>(
-    sess: &Session,
-    turn_diff_tracker: &mut TurnDiffTracker,
-    sub_id: &str,
+pub(crate) fn dispatch_pending_tool_calls<'a>(
+    sess: &'a Session,
+    turn_diff_tracker: &'a mut TurnDiffTracker,
+    sub_id: &'a str,
     attempt_req: u64,
-    pending_calls: &[PendingToolCall],
-    item_for_pos: F,
+    pending_calls: Vec<(PendingToolCall, ResponseItem)>,
     yield_to_operator: bool,
-) -> Vec<(usize, Option<ResponseInputItem>)>
-where
-    F: Fn(usize) -> Option<&'a ResponseItem> + Copy,
-{
-    let router = crate::tools::router::ToolRouter::global();
+) -> impl futures::Stream<Item = (usize, Option<ResponseInputItem>, DeferredMcpEnd)> + 'a {
+    async_stream::stream! {
+        let router = crate::tools::router::ToolRouter::global();
 
-    let calls_with_parallelism = pending_calls.iter().filter_map(|call| {
-        let item = item_for_pos(call.output_pos)?;
-        let mut parallelism = classify_tool_call_parallelism(sess, sub_id, item);
+        let calls_with_parallelism = pending_calls.iter().map(|(call, item)| {
+            let mut parallelism = classify_tool_call_parallelism(sess, sub_id, item);
 
-        // If the provider did not supply any ordering metadata, avoid parallel execution
-        // so tool-call begin/end events remain deterministic for the TUI.
-        if parallelism == ToolCallParallelism::Parallel
-            && call.seq_hint.is_none()
-            && call.output_index.is_none()
-        {
-            parallelism = ToolCallParallelism::Exclusive;
-        }
-
-        Some((parallelism, *call))
-    });
-
-    let mut results: Vec<(usize, Option<ResponseInputItem>)> = Vec::new();
-    for batch in build_tool_call_batches(calls_with_parallelism) {
-        if yield_to_operator && sess.has_pending_operator_input() {
-            let calls = match batch {
-                ToolCallBatch::Parallel(calls) => calls,
-                ToolCallBatch::Exclusive(call) => vec![call],
-            };
-            for call in calls {
-                if let Some(item) = item_for_pos(call.output_pos) {
-                    results.push((call.output_pos, cancelled_tool_response(item)));
-                }
+            // Without ordering metadata the TUI cannot place parallel events reliably.
+            if parallelism == ToolCallParallelism::Parallel
+                && call.seq_hint.is_none()
+                && call.output_index.is_none()
+            {
+                parallelism = ToolCallParallelism::Exclusive;
             }
-            continue;
-        }
-        match batch {
-            ToolCallBatch::Parallel(calls) => {
-                let mut futures = Vec::with_capacity(calls.len());
+            (parallelism, *call)
+        });
+        let batches = build_tool_call_batches(calls_with_parallelism);
+        let mut items: std::collections::HashMap<_, _> = pending_calls.into_iter()
+            .map(|(call, item)| (call.output_pos, item))
+            .collect();
+
+        for batch in batches {
+            if yield_to_operator && sess.has_pending_operator_input() {
+                let calls = match batch {
+                    ToolCallBatch::Parallel(calls) => calls,
+                    ToolCallBatch::Exclusive(call) => vec![call],
+                };
                 for call in calls {
-                    let Some(item) = item_for_pos(call.output_pos).cloned() else {
+                    if let Some(item) = items.remove(&call.output_pos) {
+                        yield (call.output_pos, cancelled_tool_response(&item), DeferredMcpEnd::default());
+                    }
+                }
+                continue;
+            }
+            match batch {
+                ToolCallBatch::Parallel(calls) => {
+                    let mut futures = futures::stream::FuturesUnordered::new();
+                    for call in calls {
+                        let Some(item) = items.remove(&call.output_pos) else {
+                            continue;
+                        };
+                        futures.push(async move {
+                            let mut scratch = TurnDiffTracker::new();
+                            let deferred = DeferredMcpEnd::default();
+                            let mut meta = crate::tools::router::ToolDispatchMeta::new(
+                                sub_id, call.seq_hint, call.output_index, attempt_req,
+                            );
+                            meta.deferred_mcp_end = Some(deferred.clone());
+                            let resp = router.dispatch_response_item(sess, &mut scratch, meta, item).await;
+                            (call.output_pos, resp, deferred)
+                        });
+                    }
+                    while let Some(result) = futures.next().await {
+                        yield result;
+                    }
+                }
+                ToolCallBatch::Exclusive(call) => {
+                    let Some(item) = items.remove(&call.output_pos) else {
                         continue;
                     };
-                    futures.push(async move {
-                        let mut scratch = TurnDiffTracker::new();
-                        let resp = router
-                            .dispatch_response_item(
-                                sess,
-                                &mut scratch,
-                                crate::tools::router::ToolDispatchMeta::new(
-                                    sub_id,
-                                    call.seq_hint,
-                                    call.output_index,
-                                    attempt_req,
-                                ),
-                                item,
-                            )
-                            .await;
-                        (call.output_pos, resp)
-                    });
+                    let deferred = DeferredMcpEnd::default();
+                    let mut meta = crate::tools::router::ToolDispatchMeta::new(
+                        sub_id, call.seq_hint, call.output_index, attempt_req,
+                    );
+                    meta.deferred_mcp_end = Some(deferred.clone());
+                    let resp = router.dispatch_response_item(sess, turn_diff_tracker, meta, item).await;
+                    yield (call.output_pos, resp, deferred);
                 }
-
-                let mut batch_results = futures::future::join_all(futures).await;
-                batch_results.sort_by_key(|(pos, _)| *pos);
-                results.extend(batch_results);
-            }
-            ToolCallBatch::Exclusive(call) => {
-                let Some(item) = item_for_pos(call.output_pos).cloned() else {
-                    continue;
-                };
-                let resp = router
-                    .dispatch_response_item(
-                        sess,
-                        turn_diff_tracker,
-                        crate::tools::router::ToolDispatchMeta::new(
-                            sub_id,
-                            call.seq_hint,
-                            call.output_index,
-                            attempt_req,
-                        ),
-                        item,
-                    )
-                    .await;
-                results.push((call.output_pos, resp));
             }
         }
     }
-
-    results.sort_by_key(|(pos, _)| *pos);
-    results
 }
 
 pub(crate) fn cancelled_tool_response(item: &ResponseItem) -> Option<ResponseInputItem> {

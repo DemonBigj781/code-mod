@@ -727,7 +727,12 @@ fn truncate_exec_stream(chunks: &mut Vec<ExecStreamChunk>, truncate_at: usize) {
             chunks.pop();
             continue;
         }
-        let keep = truncate_at.saturating_sub(last_start);
+        let mut keep = truncate_at.saturating_sub(last_start);
+        // Stream offsets count bytes. An overlapping chunk can begin inside a
+        // previously decoded character; keep only whole characters.
+        while !last.content.is_char_boundary(keep) {
+            keep -= 1;
+        }
         last.content.truncate(keep);
         break;
     }
@@ -776,9 +781,16 @@ fn prune_exec_stream(chunks: &mut Vec<ExecStreamChunk>, max_bytes: usize) {
 
     if bytes_to_drop > 0
         && let Some(first) = chunks.first_mut() {
-            let drain = bytes_to_drop.min(first.content.len());
+            let mut drain = bytes_to_drop.min(first.content.len());
+            // Round up so the retained UTF-8 is valid and still fits the cap.
+            while !first.content.is_char_boundary(drain) {
+                drain += 1;
+            }
             first.offset = first.offset.saturating_add(drain);
             first.content.drain(..drain);
+            if first.content.is_empty() && chunks.len() > 1 {
+                chunks.remove(0);
+            }
         }
 }
 
@@ -2587,6 +2599,49 @@ mod tests {
         assert_eq!(flattened.len(), MAX_EXEC_STREAM_RETAINED_BYTES);
         let expected_tail = oversized[oversized.len() - MAX_EXEC_STREAM_RETAINED_BYTES..].to_string();
         assert_eq!(flattened, expected_tail);
+    }
+
+    #[test]
+    fn exec_stream_pruning_is_utf8_safe() {
+        let output = "aé🦀漢z";
+        for max_bytes in 0..=output.len() {
+            let mut chunks = vec![ExecStreamChunk { offset: 17, content: output.into() }];
+            prune_exec_stream(&mut chunks, max_bytes);
+            let drop = (output.len() - max_bytes..=output.len())
+                .find(|&i| output.is_char_boundary(i)).unwrap();
+            if let Some(chunk) = chunks.first() {
+                assert_eq!(chunk.offset, 17 + drop);
+                assert_eq!(chunk.content, output[drop..]);
+            } else {
+                assert_eq!(drop, output.len());
+            }
+            assert!(retained_stream_len(&chunks) <= max_bytes);
+        }
+
+        // If a cut consumes all of the first character, retain the following
+        // chunk and report its original byte offset.
+        let mut chunks = vec![
+            ExecStreamChunk { offset: 17, content: "🦀".into() },
+            ExecStreamChunk { offset: 21, content: "tail".into() },
+        ];
+        prune_exec_stream(&mut chunks, 7);
+        assert_eq!(chunks, vec![ExecStreamChunk { offset: 21, content: "tail".into() }]);
+    }
+
+    #[test]
+    fn exec_stream_overlap_is_utf8_safe() {
+        let output = "aé🦀漢z";
+        for keep in 1..=output.len() {
+            let mut chunks = vec![ExecStreamChunk { offset: 17, content: output.into() }];
+            let expected_end = (0..=keep).rev()
+                .find(|&i| output.is_char_boundary(i)).unwrap();
+            append_exec_chunk(&mut chunks, ExecStreamChunk {
+                offset: 17 + keep, content: "new".into(),
+            });
+            let actual: String = chunks.iter().map(|chunk| chunk.content.as_str()).collect();
+            assert_eq!(actual, format!("{}new", &output[..expected_end]));
+            assert_eq!(stream_len(&chunks), 17 + keep + 3);
+        }
     }
 
     #[test]

@@ -91,7 +91,7 @@ pub enum RolloutRecorderParams {
 }
 
 enum RolloutCmd {
-    AddItems(Vec<RolloutItem>),
+    AddItems(Vec<RolloutItem>, Option<oneshot::Sender<()>>),
     SetSnapshot { revision: u64, value: serde_json::Value },
     SetMemoryMode(crate::rollout::catalog::SessionMemoryMode),
     Shutdown { ack: oneshot::Sender<()> },
@@ -242,6 +242,7 @@ impl RolloutRecorder {
     pub(crate) async fn record_response_items(
         &self,
         items: &[ResponseItem],
+        wait_for_write: bool,
     ) -> std::io::Result<()> {
         if items.is_empty() {
             return Ok(());
@@ -255,10 +256,14 @@ impl RolloutRecorder {
         if rollout_items.is_empty() {
             return Ok(());
         }
-        self.record_items(&rollout_items).await
+        self.queue_items(&rollout_items, wait_for_write).await
     }
 
     pub(crate) async fn record_items(&self, items: &[RolloutItem]) -> std::io::Result<()> {
+        self.queue_items(items, false).await
+    }
+
+    async fn queue_items(&self, items: &[RolloutItem], wait_for_write: bool) -> std::io::Result<()> {
         let mut filtered: Vec<RolloutItem> = Vec::new();
         for item in items {
             if should_persist_rollout_item(item) {
@@ -268,10 +273,20 @@ impl RolloutRecorder {
         if filtered.is_empty() {
             return Ok(());
         }
+        let (ack, written) = if wait_for_write {
+            let (ack, written) = oneshot::channel();
+            (Some(ack), Some(written))
+        } else {
+            (None, None)
+        };
         self.tx
-            .send(RolloutCmd::AddItems(filtered))
+            .send(RolloutCmd::AddItems(filtered, ack))
             .await
-            .map_err(|e| IoError::other(format!("failed to queue rollout items: {e}")))
+            .map_err(|e| IoError::other(format!("failed to queue rollout items: {e}")))?;
+        if let Some(written) = written {
+            written.await.map_err(|e| IoError::other(format!("rollout writer did not acknowledge items: {e}")))?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn record_events(
@@ -293,7 +308,7 @@ impl RolloutRecorder {
             return Ok(());
         }
         self.tx
-            .send(RolloutCmd::AddItems(filtered))
+            .send(RolloutCmd::AddItems(filtered, None))
             .await
             .map_err(|e| IoError::other(format!("failed to queue rollout events: {e}")))
     }
@@ -602,7 +617,7 @@ async fn rollout_writer(
     // Process rollout commands
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            RolloutCmd::AddItems(items) => {
+            RolloutCmd::AddItems(items, ack) => {
                 for item in items {
                     if should_persist_rollout_item(&item) {
                         let (timestamp, _) = writer.write_rollout_item(item).await?;
@@ -612,6 +627,11 @@ async fn rollout_writer(
                     }
                 }
 
+                // Each line is flushed by write_rollout_item. The catalog is
+                // derived metadata and does not gate result publication.
+                if let Some(ack) = ack {
+                    let _ = ack.send(());
+                }
                 if let Some(ref state) = catalog_state
                     && let Err(err) = super::catalog::update_catalog_entry(
                         &state.code_home,

@@ -446,6 +446,7 @@ async fn run_turn_attempts(
             }
             Err(CodexErr::UsageNotIncluded) => return Err(CodexErr::UsageNotIncluded),
             Err(CodexErr::QuotaExceeded) => return Err(CodexErr::QuotaExceeded),
+            Err(CodexErr::ImageInputRejected) => return Err(CodexErr::ImageInputRejected),
             Err(e) => {
                 // Detect context-window overflow and auto-run a compact summarization once
                 if let CodexErr::Stream(msg, _maybe_delay, _req_id) = &e {
@@ -604,6 +605,45 @@ async fn run_turn_attempts(
 pub(super) struct ProcessedResponseItem {
     pub(super) item: ResponseItem,
     pub(super) response: Option<ResponseInputItem>,
+    pub(super) journaled: bool,
+}
+
+impl ProcessedResponseItem {
+    pub(super) fn history_items(&self) -> Vec<ResponseItem> {
+        match (&self.item, &self.response) {
+            (item @ ResponseItem::Message { role, .. }, None) if role == "assistant" => {
+                vec![item.clone()]
+            }
+            (item @ ResponseItem::Reasoning { .. }, None) => vec![item.clone()],
+            (
+                item @ (ResponseItem::LocalShellCall { .. } | ResponseItem::FunctionCall { .. }),
+                Some(ResponseInputItem::FunctionCallOutput { call_id, output }),
+            ) => vec![
+                item.clone(),
+                ResponseItem::FunctionCallOutput { call_id: call_id.clone(), output: output.clone() },
+            ],
+            (
+                item @ ResponseItem::CustomToolCall { .. },
+                Some(ResponseInputItem::CustomToolCallOutput { call_id, name, output }),
+            ) => vec![
+                item.clone(),
+                ResponseItem::CustomToolCallOutput {
+                    call_id: call_id.clone(), name: name.clone(), output: output.clone(),
+                },
+            ],
+            (
+                item @ ResponseItem::FunctionCall { .. },
+                Some(ResponseInputItem::McpToolCallOutput { call_id, result }),
+            ) => vec![
+                item.clone(),
+                ResponseItem::FunctionCallOutput {
+                    call_id: call_id.clone(),
+                    output: convert_call_tool_result_to_function_call_output_payload(result),
+                },
+            ],
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]

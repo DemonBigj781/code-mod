@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ToolDispatchMeta<'a> {
     pub(crate) sub_id: &'a str,
     pub(crate) seq_hint: Option<u64>,
@@ -26,6 +26,7 @@ pub(crate) struct ToolDispatchMeta<'a> {
     /// When set, indicates this tool call was dispatched by a parent tool
     /// (e.g. REPL calling `codex.tool("shell", …)`).
     pub(crate) parent_call_id: Option<&'a str>,
+    pub(crate) deferred_mcp_end: Option<crate::tools::scheduler::DeferredMcpEnd>,
 }
 
 impl<'a> ToolDispatchMeta<'a> {
@@ -41,6 +42,7 @@ impl<'a> ToolDispatchMeta<'a> {
             output_index,
             attempt_req,
             parent_call_id: None,
+            deferred_mcp_end: None,
         }
     }
 }
@@ -188,6 +190,7 @@ impl ToolRouter {
                     meta.output_index,
                 );
                 ctx.parent_call_id = meta.parent_call_id.map(str::to_string);
+                ctx.deferred_mcp_end = meta.deferred_mcp_end;
                 Some(
                     self.dispatch_function_call(
                         sess,

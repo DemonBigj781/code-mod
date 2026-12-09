@@ -46,6 +46,20 @@ async fn wait_for(conversation: &CodexConversation, predicate: impl Fn(&EventMsg
     .expect("expected event did not arrive");
 }
 
+fn read_journal(path: &Path) -> Value {
+    let lines = std::fs::read_to_string(path).expect("read fixture rollout");
+    Value::Array(
+        lines.split_inclusive('\n').filter_map(|line| {
+            // The writer can be appending an unrelated event concurrently.
+            if !line.ends_with('\n') {
+                return None;
+            }
+            let item: Value = serde_json::from_str(line).expect("valid rollout record");
+            (item["type"] == "response_item").then(|| item["payload"].clone())
+        }).collect(),
+    )
+}
+
 async fn wait_for_peer(path: &Path, expected: &str) {
     timeout(DEADLINE, async {
         loop {
@@ -81,14 +95,28 @@ fn assert_once(input: &Value, kind: &str, id: &str, marker: Option<&str>) {
     }
 }
 
-async fn run_batch(interrupt: bool) {
+#[derive(Clone, Copy)]
+enum BatchCase {
+    Normal,
+    CancelExclusive,
+    CancelParallel,
+}
+
+async fn run_batch(case: BatchCase) {
+    let interrupt = !matches!(case, BatchCase::Normal);
+    let parallel = matches!(case, BatchCase::CancelParallel);
+    let (completed_id, completed_result, held, held_result) = if parallel {
+        (SECOND, SECOND_RESULT, "first", FIRST_RESULT)
+    } else {
+        (FIRST, FIRST_RESULT, "second", SECOND_RESULT)
+    };
     let home = TempDir::new().expect("isolated code home");
     let work = TempDir::new().expect("isolated project");
     let receipt = work.path().join("peer-receipts.txt");
     let server = MockServer::start().await;
     let mut response = String::new();
     let labels = [(FIRST, "first"), (SECOND, "second"), (THIRD, "third")];
-    let count = if interrupt { 3 } else { 2 };
+    let count = if interrupt && !parallel { 3 } else { 2 };
     for (index, (id, label)) in labels.into_iter().take(count).enumerate() {
         let event = json!({
             "type": "response.output_item.done",
@@ -137,10 +165,14 @@ async fn run_batch(interrupt: bool) {
             "args": [
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp_batch_cancel.py"),
                 receipt,
-                if interrupt { "hold-second" } else { "reply-to-both" }
+                if interrupt { held } else { "neither" }
             ],
             "startup_timeout_sec": 10,
-            "tool_timeout_sec": 60
+            "tool_timeout_sec": 60,
+            "scheduling": {
+                "dispatch": if parallel { "parallel" } else { "exclusive" },
+                "max_concurrent": if parallel { 2 } else { 1 },
+            },
         }))
         .expect("valid mock MCP config"),
     );
@@ -164,11 +196,26 @@ async fn run_batch(interrupt: bool) {
         .expect("start batch");
     wait_for(&conversation, |event| {
         matches!(
-            event, EventMsg::McpToolCallEnd(end) if end.call_id == FIRST && end.result.is_ok()
+            event, EventMsg::McpToolCallEnd(end) if end.call_id == completed_id && end.result.is_ok()
         )
     })
     .await;
-    wait_for_peer(&receipt, "second").await;
+    wait_for_peer(&receipt, held).await;
+    let journal_path = if interrupt {
+        let path =
+            code_core::find_conversation_path_by_id_str(home.path(), &session_id.to_string())
+                .await
+                .expect("look up fixture rollout")
+                .expect("fixture rollout exists");
+        // Do not wait for shutdown (or poll for the result). The sibling is
+        // still held and completion was already delivered to the client.
+        let live = read_journal(&path);
+        assert_once(&live, "function_call", completed_id, None);
+        assert_once(&live, "function_call_output", completed_id, Some(completed_result));
+        Some(path)
+    } else {
+        None
+    };
     if interrupt {
         conversation
             .submit(Op::Interrupt)
@@ -197,22 +244,8 @@ async fn run_batch(interrupt: bool) {
     })
     .await;
     let mut journal = None;
-    if interrupt {
-        let path =
-            code_core::find_conversation_path_by_id_str(home.path(), &session_id.to_string())
-                .await
-                .expect("look up fixture rollout")
-                .expect("fixture rollout exists");
-        let entries = std::fs::read_to_string(&path).expect("read fixture rollout");
-        journal = Some(Value::Array(
-            entries
-                .lines()
-                .filter_map(|line| {
-                    let item: Value = serde_json::from_str(line).expect("valid rollout record");
-                    (item["type"] == "response_item").then(|| item["payload"].clone())
-                })
-                .collect(),
-        ));
+    if let Some(path) = journal_path {
+        journal = Some(read_journal(&path));
         let reopened = manager
             .resume_conversation_from_rollout(config, path, manager.auth_manager())
             .await
@@ -252,8 +285,12 @@ async fn run_batch(interrupt: bool) {
             .iter()
             .any(|tool| tool["name"] == TOOL)
     );
+    let mut peer_calls = calls.lines().collect::<Vec<_>>();
+    if parallel {
+        peer_calls.sort_unstable();
+    }
     assert_eq!(
-        calls.lines().collect::<Vec<_>>(),
+        peer_calls,
         ["first", "second"],
         "no call may be replayed"
     );
@@ -270,17 +307,16 @@ async fn run_batch(interrupt: bool) {
             let entries = items.as_array().expect("transcript items");
             let call = entries
                 .iter()
-                .filter(|v| v["type"] == "function_call" && v["call_id"] == FIRST)
+                .filter(|v| v["type"] == "function_call" && v["call_id"] == completed_id)
                 .count();
-            let result = entries
+            let outputs: Vec<_> = entries
                 .iter()
-                .filter(|v| {
-                    v["type"] == "function_call_output"
-                        && v["call_id"] == FIRST
-                        && v["output"].to_string().contains(FIRST_RESULT)
-                })
-                .count();
-            eprintln!("{label}: matched completed first call={call}, result={result}");
+                .filter(|v| v["type"] == "function_call_output" && v["call_id"] == completed_id)
+                .collect();
+            let result = outputs.len();
+            eprintln!("{label}: matched completed call={call}, result={result}");
+            assert!(outputs.iter().all(|v| v["output"].to_string().contains(completed_result)),
+                "{label}: placeholder or mismatched output for {completed_id}");
             (call, result)
         })
         .collect();
@@ -291,7 +327,7 @@ async fn run_batch(interrupt: bool) {
         );
 
         assert!(
-            !input.to_string().contains(SECOND_RESULT),
+            !input.to_string().contains(held_result),
             "a canceled call must not acquire a fabricated peer result"
         );
     } else {
@@ -304,10 +340,15 @@ async fn run_batch(interrupt: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn completed_mcp_batch_delivers_both_results_once() {
-    run_batch(false).await;
+    run_batch(BatchCase::Normal).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn completed_mcp_result_survives_hanging_sibling_cancellation() {
-    run_batch(true).await;
+    run_batch(BatchCase::CancelExclusive).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn completed_parallel_mcp_result_survives_earlier_hanging_sibling() {
+    run_batch(BatchCase::CancelParallel).await;
 }

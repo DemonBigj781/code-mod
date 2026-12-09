@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 receipt = Path(sys.argv[1])
-hold = sys.argv[2] == "hold-second"
+held_label = sys.argv[2]
 
 for line in sys.stdin:
     req = json.loads(line)
@@ -33,7 +33,7 @@ for line in sys.stdin:
             raise RuntimeError(f"Unexpected call label: {label}")
         with receipt.open("a") as log:
             log.write(label + "\n")
-        if label == "second" and hold:
+        if label == held_label:
             # Receive the request but never reply to it; keep the stream open.
             continue
         result = {"content": [{"type": "text", "text": f"{label}-result-from-peer"}]}

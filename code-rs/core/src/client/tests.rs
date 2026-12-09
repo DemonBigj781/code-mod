@@ -1300,6 +1300,18 @@ async fn response_incomplete_surfaces_stream_error_reason() {
 }
 
 #[test]
+fn websocket_image_rejection_stays_permanent_in_both_error_shapes() {
+    for payload in [
+        r#"{"type":"error","status":400,"error":{"code":"image_too_large"}}"#,
+        r#"{"type":"error","code":"invalid_image","message":"Image exceeds 30 megapixels"}"#,
+    ] {
+        let error = super::parse_wrapped_websocket_error_event(payload)
+            .and_then(super::map_wrapped_websocket_error_event);
+        assert!(matches!(error, Some(CodexErr::ImageInputRejected)));
+    }
+}
+
+#[test]
 fn websocket_error_without_status_surfaces_stream_message() {
     let payload = r#"{"type":"error","error":{"type":"invalid_request_error","message":"The requested model 'gpt-5.3-codex-spark' does not exist."}}"#;
     let wrapped = super::parse_wrapped_websocket_error_event(payload)

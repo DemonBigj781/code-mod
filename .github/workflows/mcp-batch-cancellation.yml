@@ -5,6 +5,15 @@ on:
   push:
     branches: [Main]
     paths:
+      - "code-rs/core/src/tools/scheduler.rs"
+      - "code-rs/core/src/mcp_tool_call.rs"
+      - "code-rs/core/src/rollout/recorder.rs"
+      - "code-rs/core/src/codex/session.rs"
+      - "code-rs/core/src/tools/router.rs"
+      - "code-rs/core/Cargo.toml"
+      - "code-rs/Cargo.lock"
+      - "code-rs/core/src/codex/streaming/turn/**"
+      - "code-rs/core/src/codex/streaming/agent/run.rs"
       - "code-rs/core/tests/mcp_batch_cancel.rs"
       - "code-rs/core/tests/fixtures/mcp_batch_cancel.py"
       - ".github/workflows/mcp-batch-cancellation.yml"

@@ -510,6 +510,9 @@ pub(crate) async fn stream_chat_completions(
                         );
                         let _ = logger.end_request_log(&request_id);
                     }
+                    if crate::client::is_http_image_rejection(status, &body) {
+                        return Err(CodexErr::ImageInputRejected);
+                    }
                     return Err(CodexErr::UnexpectedStatus(UnexpectedResponseError {
                         status,
                         body,

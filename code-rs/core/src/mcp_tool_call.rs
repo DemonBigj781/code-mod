@@ -73,7 +73,14 @@ pub(crate) async fn handle_mcp_tool_call(
         result: result.clone(),
     });
 
-    notify_mcp_tool_call_event(sess, ctx, tool_call_end_event.clone()).await;
+    if let Some(deferred) = &ctx.deferred_mcp_end {
+        // The batch consumer journals the real outcome before announcing it.
+        let mut event_ctx = ctx.clone();
+        event_ctx.deferred_mcp_end = None;
+        let _ = deferred.set((event_ctx, tool_call_end_event));
+    } else {
+        notify_mcp_tool_call_event(sess, ctx, tool_call_end_event).await;
+    }
 
     ResponseInputItem::McpToolCallOutput {
         call_id: ctx.call_id.clone(),

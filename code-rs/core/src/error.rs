@@ -129,6 +129,9 @@ pub enum CodexErr {
     #[error("interrupted (Ctrl-C)")]
     Interrupted,
 
+    #[error("The provider rejected an image. Remove it or attach a smaller JPG or PNG; Code did not retry the rejected request.")]
+    ImageInputRejected,
+
     /// Unexpected HTTP status code.
     #[error("{0}")]
     UnexpectedStatus(UnexpectedResponseError),

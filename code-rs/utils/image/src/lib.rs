@@ -10,11 +10,13 @@ use code_utils_cache::sha1_digest;
 use image::ColorType;
 use image::DynamicImage;
 use image::GenericImageView;
+use image::ImageDecoder;
 use image::ImageEncoder;
 use image::ImageFormat;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
+use image::metadata::Orientation;
 /// Maximum width used when resizing images before uploading.
 pub const MAX_WIDTH: u32 = 2048;
 /// Maximum height used when resizing images before uploading.
@@ -98,20 +100,32 @@ fn process_image_bytes(
             _ => None,
         };
 
-        let dynamic = image::load_from_memory(&file_bytes).map_err(|source| {
+        let mut dynamic = image::load_from_memory(&file_bytes).map_err(|source| {
             ImageProcessingError::Decode {
                 path: path_buf.clone(),
                 source,
             }
         })?;
 
+        // Re-encoding drops EXIF. Apply the camera orientation to pixels
+        // before sizing so metadata-free output is already upright.
+        let orientation = if format == Some(ImageFormat::Jpeg) {
+            image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&file_bytes))
+                .and_then(|mut decoder| decoder.orientation())
+                .unwrap_or(Orientation::NoTransforms)
+        } else {
+            Orientation::NoTransforms
+        };
+        dynamic.apply_orientation(orientation);
         let (width, height) = dynamic.dimensions();
 
         let encoded = if width <= MAX_WIDTH
             && height <= MAX_HEIGHT
             && provider_patch_count(width, height) < MAX_PROVIDER_PATCHES
         {
-            if let Some(format) = format {
+            if let Some(format) = format
+                && orientation == Orientation::NoTransforms
+            {
                 let mime = format_to_mime(format);
                 EncodedImage {
                     bytes: file_bytes,
@@ -120,7 +134,7 @@ fn process_image_bytes(
                     height,
                 }
             } else {
-                let (bytes, output_format) = encode_image(&dynamic, ImageFormat::Png)?;
+                let (bytes, output_format) = encode_image(&dynamic, format.unwrap_or(ImageFormat::Png))?;
                 let mime = format_to_mime(output_format);
                 EncodedImage {
                     bytes,
@@ -257,6 +271,37 @@ mod tests {
         let loaded =
             image::load_from_memory(&processed.bytes).expect("read resized bytes back into image");
         assert_eq!(loaded.dimensions(), (processed.width, processed.height));
+    }
+
+    #[test]
+    fn jpeg_resize_preserves_exif_orientation() {
+        // TIFF little-endian IFD with Orientation = 6 (90° clockwise).
+        let exif = vec![
+            b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0,
+            6, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let width = 2_400;
+        let height = 1_200;
+        let source = image::RgbImage::from_fn(width, height, |x, _| {
+            if x < width / 4 { image::Rgb([240u8, 20, 20]) } else { image::Rgb([20, 20, 240]) }
+        });
+        let mut jpeg = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 90);
+        encoder.set_exif_metadata(exif).expect("attach EXIF orientation");
+        encoder.encode(source.as_raw(), width, height, ColorType::Rgb8.into())
+            .expect("encode marked photo");
+        let url = format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
+        let output = load_data_url_and_resize_to_fit(&url).expect("prepare phone photo");
+        let pixels = image::load_from_memory(&output.bytes).expect("decode outgoing JPEG").into_rgb8();
+        assert_eq!(pixels.dimensions(), (MAX_HEIGHT / 2, MAX_HEIGHT));
+        let top = pixels.get_pixel(pixels.width() / 2, pixels.height() / 8).0;
+        let bottom = pixels.get_pixel(pixels.width() / 2, pixels.height() * 3 / 4).0;
+        assert!(top[0] > 180 && top[2] < 60, "top marker is not red: {top:?}");
+        assert!(bottom[2] > 180 && bottom[0] < 60, "lower panel is not blue: {bottom:?}");
+        let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&output.bytes))
+            .expect("open outgoing JPEG");
+        assert_eq!(image::ImageDecoder::orientation(&mut decoder).unwrap(),
+                   image::metadata::Orientation::NoTransforms);
     }
 
     #[test]

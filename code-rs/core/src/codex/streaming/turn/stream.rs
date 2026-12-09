@@ -135,6 +135,7 @@ pub(super) async fn try_run_turn(
                     output.push(ProcessedResponseItem {
                         item,
                         response: None,
+                        journaled: false,
                     });
                     pending_tool_calls.push(PendingToolCall {
                         output_pos,
@@ -161,7 +162,7 @@ pub(super) async fn try_run_turn(
                         sess.scratchpad_clear_partial_message();
                     }
 
-                    output.push(ProcessedResponseItem { item, response });
+                    output.push(ProcessedResponseItem { item, response, journaled: false });
                 }
             }
             ResponseEvent::WebSearchCallBegin { call_id } => {
@@ -253,21 +254,51 @@ pub(super) async fn try_run_turn(
                         monotonic_ms = crate::codex::exec::command_timing_ms(),
                         pending_tools = pending_tool_calls.len(), "command_timing tool_dispatch_batch"
                     );
+                    let calls = pending_tool_calls.drain(..).filter_map(|call| {
+                        output.get(call.output_pos).map(|cell| (call, cell.item.clone()))
+                    }).collect();
                     let results = crate::tools::scheduler::dispatch_pending_tool_calls(
                         sess,
                         turn_diff_tracker,
                         sub_id,
                         attempt_req,
-                        &pending_tool_calls,
-                        |pos| output.get(pos).map(|cell| &cell.item),
+                        calls,
                         yield_to_operator,
-                    )
-                    .await;
-
-                    for (pos, resp) in results {
+                    );
+                    futures::pin_mut!(results);
+                    let mut journal_cursor = 0;
+                    while let Some((pos, resp, deferred)) = results.next().await {
                         if let Some(cell) = output.get_mut(pos) {
                             cell.response = resp;
                             sess.scratchpad_push(&cell.item, cell.response.as_ref(), sub_id);
+                        }
+                        if yield_to_operator {
+                            // Persist completed tool pairs as a unit. A not-yet-complete
+                            // sibling contributes no history when another tool finishes.
+                            // Adjacent assistant/reasoning items keep provider ordering;
+                            // parallel tool pairs are recorded in completion order.
+                            let mut items = Vec::new();
+                            // A parallel completion can arrive behind the cursor
+                            // if we previously passed over its unresolved cell.
+                            let start = if pos < journal_cursor { pos } else { journal_cursor };
+                            for cell in &mut output[start..=pos] {
+                                if !cell.journaled {
+                                    let cell_items = cell.history_items();
+                                    cell.journaled = !cell_items.is_empty();
+                                    items.extend(cell_items);
+                                }
+                            }
+                            journal_cursor = journal_cursor.max(pos + 1);
+                            if !items.is_empty() {
+                                if deferred.get().is_some() {
+                                    sess.record_completed_mcp_items(&items).await;
+                                } else {
+                                    sess.record_conversation_items(&items).await;
+                                }
+                            }
+                        }
+                        if let Some((ctx, event)) = deferred.get() {
+                            sess.send_ordered_from_ctx(ctx, event.clone()).await;
                         }
                     }
                 }

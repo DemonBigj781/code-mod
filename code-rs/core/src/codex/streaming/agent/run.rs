@@ -1,6 +1,6 @@
 use super::*;
 
-use super::super::turn::{ProcessedResponseItem, TurnStop, run_turn};
+use super::super::turn::{TurnStop, run_turn};
 use super::review::{exit_review_mode, parse_review_output_event};
 
 // Intentionally omit upstream review thread spawning; our fork handles review flows differently.
@@ -313,97 +313,21 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                 let mut items_to_record_in_conversation_history = Vec::<ResponseItem>::new();
                 let mut has_tool_responses = false;
                 for processed_response_item in turn.output {
-                    let ProcessedResponseItem { item, response } = processed_response_item;
-                    match (&item, &response) {
-                        (ResponseItem::Message { role, .. }, None) if role == "assistant" => {
-                            // If the model returned a message, we need to record it.
-                            items_to_record_in_conversation_history.push(item.clone());
-                            if is_review_mode
-                                && let ResponseItem::Message { content, .. } = &item {
-                                    for ci in content {
-                                        if let ContentItem::OutputText { text } = ci {
-                                            review_messages.push(text.clone());
-                                        }
-                                    }
-                                }
-                        }
-                        (
-                            ResponseItem::LocalShellCall { .. },
-                            Some(ResponseInputItem::FunctionCallOutput { call_id, output }),
-                        ) => {
-                            items_to_record_in_conversation_history.push(item.clone());
-                            items_to_record_in_conversation_history.push(
-                                ResponseItem::FunctionCallOutput {
-                                    call_id: call_id.clone(),
-                                    output: output.clone(),
-                                },
-                            );
-                        }
-                        (
-                            ResponseItem::FunctionCall { .. },
-                            Some(ResponseInputItem::FunctionCallOutput { call_id, output }),
-                        ) => {
-                            debug!(
-                                "Recording function call and output for call_id: {}",
-                                call_id
-                            );
-                            items_to_record_in_conversation_history.push(item.clone());
-                            items_to_record_in_conversation_history.push(
-                                ResponseItem::FunctionCallOutput {
-                                    call_id: call_id.clone(),
-                                    output: output.clone(),
-                                },
-                            );
-                        }
-                        (
-                            ResponseItem::CustomToolCall { .. },
-                            Some(ResponseInputItem::CustomToolCallOutput { call_id, name, output }),
-                        ) => {
-                            items_to_record_in_conversation_history.push(item.clone());
-                            items_to_record_in_conversation_history.push(
-                                ResponseItem::CustomToolCallOutput {
-                                    call_id: call_id.clone(),
-                                    name: name.clone(),
-                                    output: output.clone(),
-                                },
-                            );
-                        }
-                        (
-                            ResponseItem::FunctionCall { .. },
-                            Some(ResponseInputItem::McpToolCallOutput { call_id, result }),
-                        ) => {
-                            items_to_record_in_conversation_history.push(item.clone());
-                            let output =
-                                convert_call_tool_result_to_function_call_output_payload(result);
-                            items_to_record_in_conversation_history.push(
-                                ResponseItem::FunctionCallOutput {
-                                    call_id: call_id.clone(),
-                                    output,
-                                },
-                            );
-                        }
-                        (
-                            ResponseItem::Reasoning {
-                                id,
-                                summary,
-                                content,
-                                encrypted_content,
-                            },
-                            None,
-                        ) => {
-                            items_to_record_in_conversation_history.push(ResponseItem::Reasoning {
-                                id: id.clone(),
-                                summary: summary.clone(),
-                                content: content.clone(),
-                                encrypted_content: encrypted_content.clone(),
-                            });
-                        }
-                        _ => {
-                            warn!("Unexpected response item: {item:?} with response: {response:?}");
+                    if is_review_mode
+                        && let (ResponseItem::Message { role, content, .. }, None) =
+                            (&processed_response_item.item, &processed_response_item.response)
+                        && role == "assistant"
+                    {
+                        for ci in content {
+                            if let ContentItem::OutputText { text } = ci {
+                                review_messages.push(text.clone());
+                            }
                         }
                     }
-                    if response.is_some() {
-                        has_tool_responses = true;
+                    has_tool_responses |= processed_response_item.response.is_some();
+                    if !processed_response_item.journaled {
+                        items_to_record_in_conversation_history
+                            .extend(processed_response_item.history_items());
                     }
                 }
 

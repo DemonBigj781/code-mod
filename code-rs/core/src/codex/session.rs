@@ -636,11 +636,12 @@ pub(crate) struct ToolCallCtx {
     pub output_index: Option<u32>,
     /// The `call_id` of the parent tool that dispatched this one (e.g. REPL).
     pub parent_call_id: Option<String>,
+    pub(crate) deferred_mcp_end: Option<crate::tools::scheduler::DeferredMcpEnd>,
 }
 
 impl ToolCallCtx {
     pub fn new(sub_id: String, call_id: String, seq_hint: Option<u64>, output_index: Option<u32>) -> Self {
-        Self { sub_id, call_id, seq_hint, output_index, parent_call_id: None }
+        Self { sub_id, call_id, seq_hint, output_index, parent_call_id: None, deferred_mcp_end: None }
     }
 
     pub fn order_meta(&self, req_ordinal: u64) -> crate::protocol::OrderMeta {
@@ -2070,11 +2071,37 @@ impl Session {
     /// Records items to both the rollout and the chat completions/ZDR
     /// transcript, if enabled.
     pub(super) async fn record_conversation_items(&self, items: &[ResponseItem]) {
+        self.record_conversation_items_inner(items, false).await;
+    }
+
+    /// An MCP terminal event follows the journal write, not just its enqueue.
+    pub(super) async fn record_completed_mcp_items(&self, items: &[ResponseItem]) {
+        self.record_conversation_items_inner(items, true).await;
+    }
+
+    async fn record_conversation_items_inner(&self, items: &[ResponseItem], wait_for_write: bool) {
         debug!("Recording items for conversation: {items:?}");
-        self.record_state_snapshot(items).await;
+        // On the MCP completion path, retain the pair in live history before
+        // yielding to the recorder, so a concurrent interrupt cannot lose it
+        // from the next model request while the writer is busy.
+        let recorder = self.clone_rollout_recorder();
+        if let Some(rec) = &recorder
+            && let Err(e) = rec.record_state(SessionStateSnapshot {})
+        {
+            error!("failed to record rollout state: {e:#}");
+        }
 
-        crate::codex::lock_or_panic!(self.state).history.record_items(items);
-
+        if wait_for_write {
+            crate::codex::lock_or_panic!(self.state).history.record_items(items);
+        }
+        if let Some(rec) = recorder
+            && let Err(e) = rec.record_response_items(items, wait_for_write).await
+        {
+            error!("failed to record rollout items: {e:#}");
+        }
+        if !wait_for_write {
+            crate::codex::lock_or_panic!(self.state).history.record_items(items);
+        }
     }
 
     /// Clean up old screenshots and system status messages from conversation history
@@ -2127,21 +2154,6 @@ impl Session {
                 stats.kept_env_deltas,
                 stats.kept_browser_snapshots
             );
-        }
-    }
-
-    async fn record_state_snapshot(&self, items: &[ResponseItem]) {
-        let snapshot = { SessionStateSnapshot {} };
-
-        let recorder = self.clone_rollout_recorder();
-
-        if let Some(rec) = recorder {
-            if let Err(e) = rec.record_state(snapshot) {
-                error!("failed to record rollout state: {e:#}");
-            }
-            if let Err(e) = rec.record_response_items(items).await {
-                error!("failed to record rollout items: {e:#}");
-            }
         }
     }
 
