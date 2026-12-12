@@ -35,6 +35,17 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = x86_64
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install native Linux build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt=(apt-get)
+          if [ "$(id -u)" != 0 ]; then apt=(sudo apt-get); fi
+          "${apt[@]}" update
+          "${apt[@]}" install -y --no-install-recommends \
+            file pkg-config libssl-dev libudev-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
+          pkg-config --exists wayland-client xkbcommon xkbcommon-x11 x11 xcb
       - name: Set up compiler cache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
