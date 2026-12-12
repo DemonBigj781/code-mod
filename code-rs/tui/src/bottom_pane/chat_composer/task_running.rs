@@ -3,6 +3,9 @@ use super::*;
 impl ChatComposer {
     pub fn set_task_running(&mut self, running: bool) {
         self.is_task_running = running;
+        if !running {
+            self.finish_phase(None);
+        }
 
         if running {
             // Start animation thread if not already running

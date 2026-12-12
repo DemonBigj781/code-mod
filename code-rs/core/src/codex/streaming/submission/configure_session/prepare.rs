@@ -183,36 +183,23 @@ impl Runner<'_> {
 
         let new_default_tool_output_max_bytes = updated_config.model_family.tool_output_max_bytes();
 
-        let old_context_window = old_model_family.context_window;
         let old_max_tokens = old_model_family.max_output_tokens;
         let new_max_tokens = updated_config.model_family.max_output_tokens;
-        let old_auto_compact = old_model_family.auto_compact_token_limit();
-
-        updated_config.model_context_window = model_context_window;
         maybe_update_from_model_info(
             &mut updated_config.model_max_output_tokens,
             old_max_tokens,
             new_max_tokens,
         );
-        updated_config.model_auto_compact_token_limit = model_auto_compact_token_limit;
 
-        let (resolved_context_window, resolved_auto_compact) =
-            crate::model_family::resolve_context_settings(
-                &updated_config.model,
-                updated_config.context_mode,
-                updated_config.model_context_window,
-                updated_config.model_auto_compact_token_limit,
-                &updated_config.model_family,
-            );
-        maybe_update_from_model_info(
-            &mut updated_config.model_context_window,
-            old_context_window,
-            resolved_context_window,
-        );
-        maybe_update_from_model_info(
-            &mut updated_config.model_auto_compact_token_limit,
-            old_auto_compact,
-            resolved_auto_compact,
+        (
+            updated_config.model_context_window,
+            updated_config.model_auto_compact_token_limit,
+        ) = crate::model_family::resolve_context_settings(
+            &updated_config.model,
+            updated_config.context_mode,
+            model_context_window,
+            model_auto_compact_token_limit,
+            &updated_config.model_family,
         );
 
         if old_tool_output_max_bytes == old_default_tool_output_max_bytes {

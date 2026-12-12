@@ -8,6 +8,8 @@ impl ChatWidget<'_> {
             return;
         }
 
+        self.bottom_pane.finish_timed_phase(true);
+
         // If the user cancels mid-turn while Auto Review is enabled, preserve the
         // captured baseline so a review still runs after the next turn completes.
         if self.config.tui.auto_review_enabled

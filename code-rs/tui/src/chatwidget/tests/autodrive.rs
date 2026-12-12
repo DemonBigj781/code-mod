@@ -1734,3 +1734,41 @@
         "expected Network settings view after Ctrl+H, got:\n{output}",
     );
     }
+
+    #[test]
+    fn switching_context_mode_recalculates_default_compaction_threshold() {
+        let mut harness = ChatWidgetHarness::new();
+        let chat = harness.chat();
+        chat.apply_model_selection("gpt-5.5".to_owned(), None);
+        chat.handle_context_window_command("disabled".to_owned());
+        chat.handle_auto_compact_command("auto".to_owned());
+        assert_eq!(chat.config.model_context_window, Some(272_000));
+        assert_eq!(chat.config.model_auto_compact_token_limit, Some(244_800));
+
+        chat.handle_context_window_command("1m".to_owned());
+        assert_eq!(chat.config.model_context_window, Some(1_047_576));
+        assert_eq!(chat.config.model_auto_compact_token_limit, Some(942_818));
+
+        chat.handle_auto_compact_command("200k".to_owned());
+        chat.handle_context_window_command("disabled".to_owned());
+        assert_eq!(chat.config.model_auto_compact_token_limit, Some(200_000));
+    }
+
+    #[test]
+    fn switching_models_uses_the_new_models_boosted_context_budget() {
+        let mut harness = ChatWidgetHarness::new();
+        let chat = harness.chat();
+        chat.apply_model_selection("gpt-5.6-sol".to_owned(), None);
+        chat.handle_context_window_command("auto".to_owned());
+        chat.handle_auto_compact_command("auto".to_owned());
+        assert_eq!(chat.config.model_context_window, Some(872_000));
+        assert_eq!(chat.config.model_auto_compact_token_limit, Some(784_800));
+
+        chat.apply_model_selection("gpt-5.5".to_owned(), None);
+        assert_eq!(chat.config.model_context_window, Some(1_047_576));
+        assert_eq!(chat.config.model_auto_compact_token_limit, Some(942_818));
+
+        chat.apply_model_selection("gpt-5.6-sol".to_owned(), None);
+        assert_eq!(chat.config.model_context_window, Some(872_000));
+        assert_eq!(chat.config.model_auto_compact_token_limit, Some(784_800));
+    }

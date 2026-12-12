@@ -40,6 +40,15 @@ pub(in super::super::super) fn handle_exec_end_now(
         .exec
         .running_commands
         .remove(&super::ExecCallId(call_id.clone()));
+    if cmd.is_some()
+        && !chat.active_task_ids.is_empty()
+        && chat.exec.running_commands.is_empty()
+        && chat.tools_state.running_custom_tools.is_empty()
+        && chat.tools_state.running_wait_tools.is_empty()
+        && chat.tools_state.web_search_sessions.is_empty()
+    {
+        chat.bottom_pane.update_status_text("after tool");
+    }
     chat.height_manager
         .borrow_mut()
         .record_event(HeightEvent::RunEnd);

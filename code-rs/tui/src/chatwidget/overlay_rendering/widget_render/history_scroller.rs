@@ -47,9 +47,15 @@ impl ChatWidget<'_> {
             self.app_event_tx.send(AppEvent::SyncHistoryVirtualization);
         }
         let perf_enabled = self.perf_state.enabled;
-        let needs_prefix_rebuild =
-            self.history_render
-                .should_rebuild_prefix(content_area.width, request_count);
+        // A pending prompt or live result can grow or shrink without changing
+        // the number of cells. Don't use offsets measured for its old height.
+        let transient_heights = self.active_exec_cell.iter()
+            .map(|cell| cell.desired_height(cache_width))
+            .chain(streaming_cell.iter().map(|cell| cell.desired_height(cache_width)))
+            .chain(queued_preview_cells.iter().map(|cell| cell.desired_height(cache_width)));
+        let transient_changed = self.history_render.transient_heights_changed(transient_heights);
+        let needs_prefix_rebuild = transient_changed
+            || self.history_render.should_rebuild_prefix(content_area.width, request_count);
         let mut rendered_cells_full: Option<Vec<VisibleCell>> = None;
         if needs_prefix_rebuild {
             if render_requests_full.is_none() {

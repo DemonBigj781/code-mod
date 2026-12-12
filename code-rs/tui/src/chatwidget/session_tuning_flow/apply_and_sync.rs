@@ -268,10 +268,45 @@ impl ChatWidget<'_> {
         }
 
         let model_changed = if !self.config.model.eq_ignore_ascii_case(trimmed) {
+            use code_core::model_family::{resolve_context_mode_limits, resolve_context_settings};
+
+            // The stored values are effective limits, not necessarily user
+            // overrides. Inherit only overrides, not the old model's defaults.
+            let (old_default_window, _) = resolve_context_mode_limits(
+                &self.config.model,
+                self.config.context_mode,
+                &self.config.model_family,
+            );
+            let requested_window = self.config.model_context_window
+                .filter(|window| Some(*window) != old_default_window);
+            let (_, old_resolved_compact) = resolve_context_settings(
+                &self.config.model,
+                self.config.context_mode,
+                requested_window,
+                None,
+                &self.config.model_family,
+            );
+            let requested_compact = self.config.model_auto_compact_token_limit
+                .filter(|limit| Some(*limit) != old_resolved_compact);
+
+            let family = find_family_for_model(trimmed)
+                .unwrap_or_else(|| derive_default_model_family(trimmed));
+            let (window, compact) = resolve_context_settings(
+                trimmed,
+                self.config.context_mode,
+                requested_window,
+                requested_compact,
+                &family,
+            );
             trimmed.clone_into(&mut self.config.model);
-            let family = find_family_for_model(&self.config.model)
-                .unwrap_or_else(|| derive_default_model_family(&self.config.model));
             self.config.model_family = family;
+            self.config.model_context_window = window;
+            self.config.model_auto_compact_token_limit = compact;
+            self.bottom_pane.set_token_usage(
+                self.last_token_usage.clone(),
+                window,
+                self.config.context_mode,
+            );
             true
         } else {
             false

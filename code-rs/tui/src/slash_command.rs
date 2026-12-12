@@ -80,6 +80,7 @@ pub(crate) enum SlashCommand {
     Cmd,
     Project,
     Status,
+    Phases,
     Statusline,
     Limits,
     #[strum(serialize = "update", serialize = "upgrade")]
@@ -160,6 +161,7 @@ impl SlashCommand {
             SlashCommand::Cmd => "run a project command",
             SlashCommand::Project => "register or select explicit project scopes",
             SlashCommand::Status => "show current session configuration and token usage",
+            SlashCommand::Phases => "show phase timings (/phases or /phases 100)",
             SlashCommand::Statusline => {
                 "configure status line fields (/statusline [primary|secondary|top|bottom])"
             }

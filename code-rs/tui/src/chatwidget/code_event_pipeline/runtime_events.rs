@@ -270,6 +270,23 @@ impl ChatWidget<'_> {
         }
     }
 
+    pub(crate) fn handle_phases_command(&mut self, args: &str) {
+        let limit = match args.trim() {
+            "" | "3" => 3,
+            "100" => 100,
+            _ => {
+                self.push_background_tail("Usage: /phases [3|100]");
+                return;
+            }
+        };
+        let lines = self.bottom_pane.phase_timing_lines(limit);
+        self.push_background_tail(if lines.is_empty() {
+            "No phase timings recorded in this session yet.".to_owned()
+        } else {
+            lines.join("\n")
+        });
+    }
+
     pub(super) fn handle_turn_aborted_event(&mut self) {
         self.pending_request_user_input = None;
         self.pending_mcp_elicitation = None;

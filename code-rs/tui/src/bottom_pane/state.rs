@@ -170,6 +170,14 @@ impl<'a> BottomPane<'a> {
         self.ctrl_c_quit_hint
     }
 
+    pub(crate) fn finish_timed_phase(&mut self, interrupted: bool) {
+        self.composer.finish_phase(Some(interrupted));
+    }
+
+    pub(crate) fn phase_timing_lines(&self, limit: usize) -> Vec<String> {
+        self.composer.phase_timing_lines(limit)
+    }
+
     pub fn set_task_running(&mut self, running: bool) {
         self.is_task_running = running;
         self.composer.set_task_running(running);

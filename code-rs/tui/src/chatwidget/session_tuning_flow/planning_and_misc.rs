@@ -422,36 +422,37 @@ impl ChatWidget<'_> {
             return;
         }
 
+        let requested_compact = requested_auto_compact_override_for_current_settings(
+            self.config.model_context_window,
+            self.config.model_auto_compact_token_limit,
+        );
         match trimmed.to_ascii_lowercase().as_str() {
             "auto" => {
                 self.apply_session_context_settings(
                     Some(code_core::config_types::ContextMode::Auto),
                     None,
-                    self.config.model_auto_compact_token_limit,
+                    requested_compact,
                 );
             }
             "1m" | "one-m" | "one-m-context" => {
                 self.apply_session_context_settings(
                     Some(code_core::config_types::ContextMode::OneM),
                     None,
-                    self.config.model_auto_compact_token_limit,
+                    requested_compact,
                 );
             }
             "off" | "disabled" | "default" | "standard" => {
                 self.apply_session_context_settings(
                     Some(code_core::config_types::ContextMode::Disabled),
                     None,
-                    self.config.model_auto_compact_token_limit,
+                    requested_compact,
                 );
             }
             _ => match parse_token_count_arg(trimmed) {
                 Ok(context_window) => self.apply_session_context_settings(
                     self.config.context_mode,
                     Some(context_window),
-                    requested_auto_compact_override_for_current_settings(
-                        self.config.model_context_window,
-                        self.config.model_auto_compact_token_limit,
-                    ),
+                    requested_compact,
                 ),
                 Err(err) => {
                     self.history_push_plain_state(history_cell::new_error_event(format!(

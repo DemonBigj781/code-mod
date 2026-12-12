@@ -254,6 +254,7 @@ impl ChatWidget<'_> {
                 self.handle_task_started_event(id);
             }
             EventMsg::TaskComplete(TaskCompleteEvent { last_agent_message }) => {
+                self.bottom_pane.finish_timed_phase(false);
                 self.handle_task_complete_event(id, last_agent_message);
             }
             EventMsg::AgentReasoningRawContentDelta(AgentReasoningRawContentDeltaEvent {
@@ -465,6 +466,7 @@ impl ChatWidget<'_> {
                 self.handle_repl_exec_begin_event(ev, event.order.clone(), event.event_seq);
             }
             EventMsg::ExecCommandBegin(ev) => {
+                self.bottom_pane.update_status_text("running shell command");
                 self.handle_exec_command_begin_event(ev, event.order.clone(), event.event_seq);
             }
             EventMsg::ExecCommandOutputDelta(ev) => {
@@ -480,6 +482,7 @@ impl ChatWidget<'_> {
                 self.handle_exec_command_end_event(id, ev, event.order.clone(), event.event_seq);
             }
             EventMsg::McpToolCallBegin(ev) => {
+                self.bottom_pane.update_status_text("using tools");
                 self.handle_mcp_tool_call_begin_event(ev, event.order.as_ref(), event.event_seq);
             }
             EventMsg::McpToolCallEnd(ev) => {
@@ -582,6 +585,9 @@ impl ChatWidget<'_> {
                 self.turn_had_code_edits = true;
             }
             EventMsg::BackgroundEvent(BackgroundEventEvent { message }) => {
+                if message == "Token limit reached; running /compact and continuing…" {
+                    self.bottom_pane.update_status_text("compacting context");
+                }
                 self.handle_background_event_event(id, message, event.order.as_ref());
             }
             EventMsg::AgentStatusUpdate(event) => {
@@ -593,6 +599,7 @@ impl ChatWidget<'_> {
             // Newer protocol variants we currently ignore in the TUI
             EventMsg::UserMessage(_) | EventMsg::ConversationPath(_) => {}
             EventMsg::TurnAborted(_) => {
+                self.bottom_pane.finish_timed_phase(true);
                 self.handle_turn_aborted_event();
             }
             EventMsg::EnteredReviewMode(review_request) => {

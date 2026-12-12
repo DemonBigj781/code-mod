@@ -134,11 +134,14 @@ impl WidgetRef for ChatComposer {
                 let def = crate::spinner::current_spinner();
                 let spinner_str = crate::spinner::frame_at_time(def, now_ms);
 
+                let phase_title = self.phase_timing.live_label(Instant::now())
+                    .filter(|_| input_area.width >= 30)
+                    .map_or_else(|| format!(" {}... ", self.status_message), |label| format!(" {label} "));
                 let title_line = Line::from(vec![
                     Span::raw(" "),
                     Span::styled(spinner_str, crate::colors::style_info()),
                     Span::styled(
-                        format!(" {}... ", self.status_message),
+                        phase_title,
                         crate::colors::style_info(),
                     ),
                 ])

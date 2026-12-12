@@ -2968,3 +2968,25 @@ fn tool_spam_folded_scrollback() {
 }
 
 // Startup model migration banner removed (we no longer auto-surface model recommendations).
+
+
+#[test]
+fn fitted_history_drops_stale_scroll_before_next_prompt() {
+    let mut harness = ChatWidgetHarness::new();
+    for idx in 0..8 {
+        harness.push_user_prompt(format!("Earlier request {idx}"));
+        harness.push_assistant_markdown(format!("Earlier answer {idx}"));
+    }
+    let _ = render_chat_widget_to_vt100(&mut harness, 80, 18);
+    let max = harness_layout_metrics(&harness).last_max_scroll;
+    assert!(max > 0, "initial viewport must scroll");
+    harness_force_scroll_offset(&mut harness, max);
+    let _ = render_chat_widget_to_vt100(&mut harness, 80, 120);
+    let fitted = harness_layout_metrics(&harness);
+    assert_eq!(fitted.last_max_scroll, 0, "expanded viewport must fit");
+    assert_eq!(fitted.scroll_offset, 0, "no hidden rows means no scroll offset");
+
+    harness.push_user_prompt("New prompt after scrolling");
+    let output = render_chat_widget_to_vt100(&mut harness, 80, 18);
+    assert!(output.contains("New prompt after scrolling"), "new prompt was left offscreen");
+}

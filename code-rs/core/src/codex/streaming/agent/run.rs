@@ -411,7 +411,7 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                         did_proactive_compact_this_iteration = true;
                         // Choose between local and remote compact based on auth mode,
                         // matching upstream codex-rs behavior
-                        let compacted_history = if compact::should_use_remote_compact_task(&sess) {
+                        if compact::should_use_remote_compact_task(&sess) {
                             run_inline_remote_auto_compact_task(
                                 Arc::clone(&sess),
                                 Arc::clone(&turn_context),
@@ -425,11 +425,8 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                             )
                             .await
                         };
-                        // With unchanged history, finish the reply already produced.
-                        // Restarting the loop would only resend the same context.
-                        if !compacted_history.is_empty() {
-                            continue;
-                        }
+                        // Compaction has already updated history for later turns.
+                        // Finish this answer without asking the model for it again.
                     } else {
                         auto_compact_pending = true;
                     }

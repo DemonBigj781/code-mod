@@ -871,3 +871,31 @@
     
     
     
+
+    #[test]
+    fn phase_history_remains_queryable_after_interrupt() {
+        let _guard = enter_test_runtime_guard();
+        let mut harness = ChatWidgetHarness::new();
+        harness.handle_event(Event {
+            id: "phase-test".to_owned(),
+            event_seq: 1,
+            msg: EventMsg::TaskStarted,
+            order: None,
+        });
+        assert!(harness.chat().bottom_pane.phase_timing_lines(3)[0]
+            .starts_with("Now: Waiting for model"));
+
+        harness.handle_event(Event {
+            id: "phase-test".to_owned(),
+            event_seq: 2,
+            msg: EventMsg::TurnAborted(TurnAbortedEvent {
+                reason: TurnAbortReason::Replaced,
+            }),
+            order: None,
+        });
+        let chat = harness.chat();
+        let lines = chat.bottom_pane.phase_timing_lines(3);
+        assert!(lines.iter().all(|line| !line.starts_with("Now:")));
+        assert!(lines.iter().any(|line| line.starts_with("Waiting for model:") && line.contains("interrupted")));
+        chat.handle_phases_command("100");
+    }

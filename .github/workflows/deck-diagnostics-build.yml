@@ -1,0 +1,85 @@
+name: Steam Deck diagnostics build
+
+on:
+  push:
+    branches: [fix/deck-context-diagnostics]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deck-diagnostics-x86-64
+  cancel-in-progress: true
+
+jobs:
+  deck:
+    name: Build and test x86-64 Linux
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/demonbigj781/cosmopolitan-code-builder@sha256:a76d2a7b9ace2a1ec3d874dd8e0751d0ddb677245459a6e1e864a9940fd66f9b
+    timeout-minutes: 115
+    env:
+      KEEP_ENV: "1"
+      RUSTUP_TOOLCHAIN: "1.93.0"
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_FAST_DEBUG: "0"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/code-rs/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify runner and trust CI checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Set up compiler cache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        with:
+          version: v0.10.0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build native Code Mod
+        shell: bash
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_CACHE_SIZE: 10G
+          RUSTC_WRAPPER: sccache
+        run: |
+          set -euo pipefail
+          ./build-fast.sh
+          test -x "$CARGO_TARGET_DIR/dev-fast/code"
+          git diff --exit-code -- code-rs/Cargo.lock
+      - name: Run context, timing and terminal regressions
+        working-directory: code-rs
+        shell: bash
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_CACHE_SIZE: 10G
+          RUSTC_WRAPPER: sccache
+        run: |
+          set -euo pipefail
+          cargo test --locked --profile dev-fast -p code-core --test operator_input_delivery proactive_compaction_does_not_request_a_second_final_answer
+          for filter in boosted_context_budget recalculates_default_compaction_threshold phase_timing::tests phase_history_remains_queryable_after_interrupt transient_height_changes_do_not_need_a_new_cell; do
+            cargo test --locked --profile dev-fast -p code-tui --features test-helpers --lib "$filter"
+          done
+          for filter in fitted_history_drops_stale_scroll_before_next_prompt scroll_position_stable; do
+            cargo test --locked --profile dev-fast -p code-tui --features test-helpers --test vt100_chatwidget_snapshot "$filter"
+          done
+      - name: Stage verified Deck binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          file "$CARGO_TARGET_DIR/dev-fast/code" | grep -F 'x86-64'
+          mkdir -p deck-artifact
+          install -m 0755 "$CARGO_TARGET_DIR/dev-fast/code" deck-artifact/code
+          deck-artifact/code --version
+          git rev-parse HEAD > deck-artifact/source-revision.txt
+          cd deck-artifact
+          sha256sum code source-revision.txt > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: code-deck-linux-x86-64
+          path: deck-artifact/
+          if-no-files-found: error

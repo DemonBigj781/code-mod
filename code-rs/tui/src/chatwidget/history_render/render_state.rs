@@ -10,6 +10,7 @@ pub(crate) struct HistoryRenderState {
     pub(crate) last_total_height: Cell<u32>,
     pub(crate) last_history_count: Cell<usize>,
     pub(crate) prefix_valid: Cell<bool>,
+    transient_heights: RefCell<Vec<u16>>,
     // Row intervals that correspond to inter-cell spacing so we can avoid
     // landing the viewport on empty gaps when scrolling.
     spacing_ranges: RefCell<Vec<(u32, u32)>>,
@@ -31,6 +32,7 @@ impl HistoryRenderState {
             last_total_height: Cell::new(0),
             last_history_count: Cell::new(0),
             prefix_valid: Cell::new(false),
+            transient_heights: RefCell::new(Vec::new()),
             spacing_ranges: RefCell::new(Vec::new()),
             bottom_spacer_range: Cell::new(None),
             bottom_spacer_lines: Cell::new(0),
@@ -117,6 +119,28 @@ impl HistoryRenderState {
         self.bottom_spacer_range.set(None);
         self.bottom_spacer_lines.set(0);
         self.pending_bottom_spacer_lines.set(None);
+    }
+
+    pub(crate) fn transient_heights_changed(
+        &self,
+        heights: impl IntoIterator<Item = u16>,
+    ) -> bool {
+        let mut previous = self.transient_heights.borrow_mut();
+        let mut len = 0;
+        let mut changed = false;
+        for height in heights {
+            if let Some(old) = previous.get_mut(len) {
+                changed |= *old != height;
+                *old = height;
+            } else {
+                previous.push(height);
+                changed = true;
+            }
+            len += 1;
+        }
+        changed |= previous.len() != len;
+        previous.truncate(len);
+        changed
     }
 
     pub(crate) fn should_rebuild_prefix(&self, width: u16, count: usize) -> bool {
@@ -531,5 +555,22 @@ mod tests {
 
         assert_eq!(state.prefix_sums.borrow().as_slice(), &[0, 40_000, 80_000]);
         assert_eq!(state.last_total_height(), 80_000);
+    }
+}
+
+#[cfg(test)]
+mod transient_height_tests {
+    use super::HistoryRenderState;
+
+    #[test]
+    fn transient_height_changes_do_not_need_a_new_cell() {
+        let state = HistoryRenderState::new();
+        assert!(!state.transient_heights_changed([]));
+        assert!(state.transient_heights_changed([3, 9]));
+        assert!(!state.transient_heights_changed([3, 9]));
+        assert!(state.transient_heights_changed([3, 2]));
+        assert!(state.transient_heights_changed([3]));
+        assert!(state.transient_heights_changed([]));
+        assert!(!state.transient_heights_changed([]));
     }
 }

@@ -1,10 +1,28 @@
 use super::*;
+use super::phase_timing::{Phase, PhaseEnd, PhaseRecord};
+
+fn trace_phase(record: Option<PhaseRecord>) {
+    if let Some(record) = record {
+        tracing::info!(
+            target: "code_tui::phase_timing",
+            phase = record.phase.label(),
+            elapsed_ms = record.elapsed.as_millis() as u64,
+            outcome = record.end.label(),
+            "phase finished"
+        );
+    }
+}
 
 impl ChatComposer {
     pub fn update_status_message(&mut self, message: &str) {
         self.show_auto_drive_goal_title =
             message.to_ascii_lowercase().contains("auto drive goal");
         self.status_message = Self::map_status_message(message);
+        if self.is_task_running
+            && let Some(phase) = Phase::from_status(message, &self.status_message)
+        {
+            trace_phase(self.phase_timing.enter(phase, Instant::now()));
+        }
     }
 
     pub fn status_message(&self) -> Option<&str> {
@@ -14,6 +32,19 @@ impl ChatComposer {
         } else {
             Some(trimmed)
         }
+    }
+
+    pub(crate) fn finish_phase(&mut self, interrupted: Option<bool>) {
+        let end = match interrupted {
+            Some(true) => PhaseEnd::Interrupted,
+            Some(false) => PhaseEnd::Completed,
+            None => PhaseEnd::Ended,
+        };
+        trace_phase(self.phase_timing.finish(end, Instant::now()));
+    }
+
+    pub(crate) fn phase_timing_lines(&self, limit: usize) -> Vec<String> {
+        self.phase_timing.lines(limit, Instant::now())
     }
 
     // Map technical status messages to user-friendly ones

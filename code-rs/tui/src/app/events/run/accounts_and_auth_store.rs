@@ -480,6 +480,11 @@
                                 widget.add_status_output();
                             }
                         }
+                        SlashCommand::Phases => {
+                            if let AppState::Chat { widget } = &mut self.app_state {
+                                widget.handle_phases_command(&command_args);
+                            }
+                        }
                         SlashCommand::Statusline => {
                             if let AppState::Chat { widget } = &mut self.app_state
                                 && let Err(msg) =

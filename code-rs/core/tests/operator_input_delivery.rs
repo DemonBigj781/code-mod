@@ -1331,3 +1331,56 @@ event: response.completed\ndata: {completed}\n\n"
         "the first safe follow-up request and rollout must own each queued/tool item once"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn proactive_compaction_does_not_request_a_second_final_answer() {
+    let code_home = TempDir::new().unwrap();
+    let project_dir = TempDir::new().unwrap();
+    let server = MockServer::start().await;
+    let completed = load_sse_fixture_with_id(
+        "tests/fixtures/completed_template.json",
+        "finished-before-compact",
+    )
+    .replace("\"total_tokens\":0", "\"total_tokens\":200");
+    Mock::given(method("POST"))
+        .and(path_regex(".*/responses$"))
+        .respond_with(sse_response(completed))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut config = load_default_config_for_test(&code_home);
+    config.cwd = project_dir.path().to_path_buf();
+    config.compaction_order = code_core::config::CompactionOrder::LocalFirst;
+    config.model_auto_compact_token_limit = Some(100);
+    config.model_provider = ModelProviderInfo {
+        base_url: Some(format!("{}/v1", server.uri())),
+        ..built_in_model_providers(None)["openai"].clone()
+    };
+    let conversation = ConversationManager::with_auth(CodexAuth::from_api_key("Test API Key"))
+        .new_conversation(config)
+        .await
+        .unwrap()
+        .conversation;
+    conversation.submit(Op::UserInput {
+        items: vec![InputItem::Text { text: "One reply only".into() }],
+        final_output_json_schema: None,
+    }).await.unwrap();
+    timeout(std::time::Duration::from_secs(5), async {
+        let mut compacted = false;
+        loop {
+            let event = conversation.next_event().await.unwrap();
+            match event.msg {
+                EventMsg::BackgroundEvent(background) => {
+                    compacted |= background.message.contains("running /compact");
+                }
+                EventMsg::TaskComplete(_) => {
+                    assert!(compacted, "the fixture must trigger proactive compaction");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }).await.expect("turn should complete after local compaction");
+    server.verify().await;
+}

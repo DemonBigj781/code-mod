@@ -45,6 +45,7 @@ mod footer;
 mod history;
 mod input;
 mod paste_burst;
+mod phase_timing;
 mod popups;
 mod render;
 mod status;
@@ -159,6 +160,7 @@ pub(crate) struct ChatComposer {
     is_task_running: bool,
     // Current status message to display when task is running
     status_message: String,
+    phase_timing: phase_timing::PhaseTiming,
     show_auto_drive_goal_title: bool,
     // Animation thread for spinning icon when task is running
     animation_running: Option<AnimationThread>,
@@ -262,6 +264,7 @@ impl ChatComposer {
             // no double‑Esc handling here; App manages Esc policy
             is_task_running: false,
             status_message: String::from("Coding"),
+            phase_timing: phase_timing::PhaseTiming::default(),
             show_auto_drive_goal_title: false,
             animation_running: None,
             using_chatgpt_auth,

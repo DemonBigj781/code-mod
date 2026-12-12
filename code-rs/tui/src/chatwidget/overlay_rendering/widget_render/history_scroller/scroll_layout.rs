@@ -93,6 +93,9 @@ impl ChatWidget<'_> {
             let start_y = content_area.y + content_area.height.saturating_sub(visible_height);
             // Update last_max_scroll cache
             self.layout.last_max_scroll.set(0);
+            // No history is hidden now. Don't carry an obsolete offset into
+            // the next frame when a new prompt makes the transcript scrollable.
+            self.layout.scroll_offset.set(0);
             (start_y, 0u32) // No scrolling needed
         } else {
             // Content overflows - calculate scroll position
