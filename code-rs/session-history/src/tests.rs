@@ -28,7 +28,10 @@ fn supervised_import_uses_owned_staging_and_keeps_source_untouched() {
     let settings = settings(root.path());
     let datasets = settings.data_dir.join("datasets");
     std::fs::create_dir(&datasets).unwrap();
-    let staging = tempfile::Builder::new().prefix(".history-worker-").tempdir_in(&datasets).unwrap();
+    let staging = tempfile::Builder::new()
+        .prefix(".history-worker-")
+        .tempdir_in(&datasets)
+        .unwrap();
     let source = settings.data_dir.join("inbox/conversations.json");
     let original = serde_json::to_vec(&vec![conversation()]).unwrap();
     std::fs::write(&source, &original).unwrap();
@@ -617,4 +620,42 @@ fn imported_tool_scalar_results_keep_their_json_type() {
             );
         }
     }
+}
+
+#[test]
+fn tool_result_recovery_pages_redacted_unicode_by_call_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings(dir.path());
+    let path = rollout(&settings.stores[0].root, "recovery");
+    let text = "αβγδ".repeat(3000);
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    writeln!(file, "{}", json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"large-call","output":text}})).unwrap();
+    let mut recovered = String::new();
+    let mut offset = 0;
+    loop {
+        let page = run(
+            &settings,
+            json!({"action":"get_tool_result","session_ref":"code:recovery","call_id":"large-call","offset":offset,"max_chars":997}),
+        );
+        recovered.push_str(page["content"].as_str().unwrap());
+        match page["next_offset"].as_u64() {
+            Some(next) => {
+                assert!(next > offset);
+                offset = next;
+            }
+            None => break,
+        }
+    }
+    assert_eq!(recovered, text);
+    let redacted = run(
+        &settings,
+        json!({"action":"get_tool_result","session_ref":"code:recovery","call_id":"call-1"}),
+    );
+    assert!(
+        !redacted["content"]
+            .as_str()
+            .unwrap()
+            .contains("password=short")
+    );
+    assert!(execute(settings.clone(), request(json!({"action":"get_tool_result","session_ref":"code:recovery","call_id":"missing"}))).is_err());
 }

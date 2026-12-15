@@ -20,6 +20,7 @@ pub enum Action {
     SearchMessages,
     GetSession,
     GetTurn,
+    GetToolResult,
     InspectStore,
     ImportOpenaiExport,
 }
@@ -31,6 +32,7 @@ pub struct Request {
     pub store_id: Option<String>,
     pub session_ref: Option<String>,
     pub turn_id: Option<String>,
+    pub call_id: Option<String>,
     pub query: Option<String>,
     pub role: Option<String>,
     pub cwd_contains: Option<String>,
@@ -105,7 +107,11 @@ pub fn execute(settings: Settings, request: Request) -> Result<Value> {
 
 /// Execute with a caller-owned import staging parent on the dataset filesystem.
 /// A supervising process can remove this directory after a worker is killed.
-pub fn execute_with_staging(settings: Settings, request: Request, staging_parent: Option<&std::path::Path>) -> Result<Value> {
+pub fn execute_with_staging(
+    settings: Settings,
+    request: Request,
+    staging_parent: Option<&std::path::Path>,
+) -> Result<Value> {
     validate(&request)?;
     if request.action == Action::ImportOpenaiExport {
         return import::import_export(

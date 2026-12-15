@@ -114,6 +114,7 @@ impl Repository {
             Action::ListSessions => self.list_sessions(args)?,
             Action::GetSession | Action::GetTurn => self.get_session(args).await?,
             Action::SearchMessages => self.search(args).await?,
+            Action::GetToolResult => self.get_tool_result(args).await?,
             Action::InspectStore => {
                 self.inspect(required(&args.store_id, "store_id")?, args.deep)
                     .await?
@@ -233,6 +234,60 @@ impl Repository {
             result["turn"] = turn;
         }
         Ok(result)
+    }
+
+    async fn get_tool_result(&self, args: &Request) -> Result<Value> {
+        let (ctx, session) = self.resolve(
+            required(&args.session_ref, "session_ref")?,
+            args.store_id.as_deref(),
+        )?;
+        let call_id = required(&args.call_id, "call_id")?;
+        let mut found = None;
+        let mut ambiguous = false;
+        let source = visit_items(ctx, session, true, &mut |item| {
+            if item["kind"] == "tool_result" && item["tool_call_id"].as_str() == Some(call_id) {
+                if found.is_some() {
+                    ambiguous = true;
+                    return false;
+                }
+                found = Some(item);
+            }
+            true
+        })
+        .await?;
+        if ambiguous {
+            return Err(Error::new(
+                "ambiguous_call_id",
+                "multiple tool results share this call ID",
+            ));
+        }
+        let item = found.ok_or_else(|| {
+            Error::new(
+                "tool_result_not_found",
+                "no retrievable result for this call ID",
+            )
+        })?;
+        let value = &item["result"];
+        let text = value
+            .as_str()
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| value.to_string());
+        let total = text.chars().count();
+        if args.offset > total {
+            return Err(Error::new(
+                "invalid_argument",
+                "offset exceeds result length",
+            ));
+        }
+        let content: String = text
+            .chars()
+            .skip(args.offset)
+            .take(args.max_chars.unwrap_or(50_000))
+            .collect();
+        let end = args.offset + content.chars().count();
+        Ok(
+            json!({"session":session.summary,"content_source":source,"call_id":call_id,"content":content,"offset":args.offset,"total_chars":total,"next_offset":if end<total {Some(end)} else {None},"redacted":true}),
+        )
     }
 
     async fn search(&self, args: &Request) -> Result<Value> {

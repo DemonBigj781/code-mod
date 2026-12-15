@@ -16,6 +16,7 @@ pub(super) fn create_session_history_tool() -> OpenAiTool {
                     "search_messages",
                     "get_session",
                     "get_turn",
+                    "get_tool_result",
                     "inspect_store",
                     "import_openai_export",
                 ]
@@ -35,6 +36,10 @@ pub(super) fn create_session_history_tool() -> OpenAiTool {
             "Store-qualified reference from list_sessions; required for get_session/get_turn, optional for search_messages.",
         ),
         ("turn_id", "Explicit turn identifier for get_turn."),
+        (
+            "call_id",
+            "Exact tool call identifier for get_tool_result; requires session_ref.",
+        ),
         (
             "query",
             "Nonempty literal case-insensitive text for search_messages.",
@@ -69,7 +74,10 @@ pub(super) fn create_session_history_tool() -> OpenAiTool {
         );
     }
     for (name, description) in [
-        ("offset", "Zero-based pagination offset, default 0."),
+        (
+            "offset",
+            "Zero-based pagination offset, default 0. For get_tool_result, Unicode character offset in the redacted result.",
+        ),
         (
             "limit",
             "Page size: default 50, max 200; search defaults to 20, max 100.",
