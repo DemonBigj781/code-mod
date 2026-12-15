@@ -276,6 +276,14 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                 &mut cache,
             )
         };
+        let usage_note = {
+            let state = crate::codex::lock_or_panic!(sess.state);
+            state.token_usage_info.as_ref().map(|info| {
+                let total = &info.total_token_usage;
+                let last = &info.last_token_usage;
+                format!("session_input_tokens={}; session_output_tokens={}; session_total_tokens={}; session_cached_input_tokens={}; session_reasoning_tokens={}; last_input_tokens={}; last_output_tokens={}; last_total_tokens={}; model_context_window={:?}", total.input_tokens, total.output_tokens, total.total_tokens, total.cached_input_tokens, total.reasoning_output_tokens, last.input_tokens, last.output_tokens, last.total_tokens, info.model_context_window)
+            }).unwrap_or_else(|| "usage=unavailable".to_owned())
+        };
         sess.emit_context_management(ContextManagementPayload {
             path: ContextManagementPath::OperatorInputCompression,
             outcome: if compression_stats.transformed_text_count > 0 {
@@ -294,10 +302,11 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
             cache_miss_count: Some(compression_stats.cache_miss_count as u64),
             truncated_item_count: None,
             note: Some(format!(
-                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}",
+                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}; assistant_transformed_items={}; {usage_note}",
                 sess.input_compression_config.aggressive,
                 compression_stats.candidate_input_bytes,
                 compression_stats.candidate_output_bytes,
+                compression_stats.assistant_transformed_text_count,
             )),
         });
 

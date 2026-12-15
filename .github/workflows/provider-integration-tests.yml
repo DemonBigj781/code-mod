@@ -116,6 +116,7 @@ jobs:
         run: |
           set -eu
           cargo test --frozen --locked -j1 -p code-core direct_model_provider_ -- --nocapture
+          cargo test --frozen --locked -j1 -p code-core operator_input_compression::tests --lib -- --nocapture
           cargo test --frozen --locked -j1 -p code-core --test remote_models_manager remote_models_provider_ -- --nocapture
 
       - name: Test provider stream and task liveness

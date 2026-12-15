@@ -33,6 +33,7 @@ impl CachedCompression {
 pub(crate) struct OperatorInputCompressionStats {
     pub(crate) input_item_count: usize,
     pub(crate) candidate_text_count: usize,
+    pub(crate) assistant_transformed_text_count: usize,
     pub(crate) candidate_input_bytes: usize,
     pub(crate) candidate_output_bytes: usize,
     pub(crate) transformed_text_count: usize,
@@ -126,8 +127,7 @@ impl OperatorInputCompressionCache {
             .saturating_sub(old_bytes)
             .saturating_add(new_bytes);
 
-        while self.submissions.len() > MAX_CACHE_SUBMISSIONS
-            || self.cached_bytes > MAX_CACHE_BYTES
+        while self.submissions.len() > MAX_CACHE_SUBMISSIONS || self.cached_bytes > MAX_CACHE_BYTES
         {
             let Some(oldest_id) = self.insertion_order.pop_front() else {
                 break;
@@ -196,6 +196,33 @@ pub(crate) fn compress_operator_items(
     compress_operator_items_with_stats(items, config).0
 }
 
+fn compress_assistant_history(
+    item: &mut ResponseItem,
+    config: &OperatorInputCompressionConfig,
+    stats: &mut OperatorInputCompressionStats,
+) {
+    let ResponseItem::Message { role, content, .. } = item else {
+        return;
+    };
+    if role != "assistant" {
+        return;
+    }
+    for part in content {
+        let ContentItem::OutputText { text } = part else {
+            continue;
+        };
+        stats.candidate_text_count = stats.candidate_text_count.saturating_add(1);
+        stats.candidate_input_bytes = stats.candidate_input_bytes.saturating_add(text.len());
+        if let Some(compressed) = compress_operator_text_if_changed(text, config) {
+            *text = compressed;
+            stats.transformed_text_count = stats.transformed_text_count.saturating_add(1);
+            stats.assistant_transformed_text_count =
+                stats.assistant_transformed_text_count.saturating_add(1);
+        }
+        stats.candidate_output_bytes = stats.candidate_output_bytes.saturating_add(text.len());
+    }
+}
+
 pub(crate) fn compress_operator_items_with_stats(
     mut items: Vec<ResponseItem>,
     config: &OperatorInputCompressionConfig,
@@ -209,6 +236,7 @@ pub(crate) fn compress_operator_items_with_stats(
     }
 
     for item in &mut items {
+        compress_assistant_history(item, config, &mut stats);
         let ResponseItem::Message {
             id: Some(_),
             role,
@@ -224,13 +252,14 @@ pub(crate) fn compress_operator_items_with_stats(
         for content_item in content {
             if let ContentItem::InputText { text } = content_item {
                 stats.candidate_text_count = stats.candidate_text_count.saturating_add(1);
-                stats.candidate_input_bytes = stats.candidate_input_bytes.saturating_add(text.len());
+                stats.candidate_input_bytes =
+                    stats.candidate_input_bytes.saturating_add(text.len());
                 if let Some(compressed) = compress_operator_text_if_changed(text, config) {
                     *text = compressed;
-                    stats.transformed_text_count =
-                        stats.transformed_text_count.saturating_add(1);
+                    stats.transformed_text_count = stats.transformed_text_count.saturating_add(1);
                 }
-                stats.candidate_output_bytes = stats.candidate_output_bytes.saturating_add(text.len());
+                stats.candidate_output_bytes =
+                    stats.candidate_output_bytes.saturating_add(text.len());
             }
         }
     }
@@ -261,6 +290,7 @@ pub(crate) fn compress_operator_items_cached_with_stats(
     }
 
     for item in &mut items {
+        compress_assistant_history(item, config, &mut stats);
         let ResponseItem::Message {
             id: Some(submission_id),
             role,
@@ -278,16 +308,16 @@ pub(crate) fn compress_operator_items_cached_with_stats(
                 continue;
             };
             stats.candidate_text_count = stats.candidate_text_count.saturating_add(1);
-                stats.candidate_input_bytes = stats.candidate_input_bytes.saturating_add(text.len());
+            stats.candidate_input_bytes = stats.candidate_input_bytes.saturating_add(text.len());
             if let Some(was_compressed) =
                 cache.apply_cached(submission_id, content_index, config.aggressive, text)
             {
                 stats.cache_hit_count = stats.cache_hit_count.saturating_add(1);
                 if was_compressed {
-                    stats.transformed_text_count =
-                        stats.transformed_text_count.saturating_add(1);
+                    stats.transformed_text_count = stats.transformed_text_count.saturating_add(1);
                 }
-                stats.candidate_output_bytes = stats.candidate_output_bytes.saturating_add(text.len());
+                stats.candidate_output_bytes =
+                    stats.candidate_output_bytes.saturating_add(text.len());
                 continue;
             }
             stats.cache_miss_count = stats.cache_miss_count.saturating_add(1);
@@ -299,8 +329,7 @@ pub(crate) fn compress_operator_items_cached_with_stats(
             stats.candidate_output_bytes = stats.candidate_output_bytes.saturating_add(text.len());
             cache.insert(submission_id, content_index, config.aggressive, value);
             if was_compressed {
-                stats.transformed_text_count =
-                    stats.transformed_text_count.saturating_add(1);
+                stats.transformed_text_count = stats.transformed_text_count.saturating_add(1);
             }
         }
     }
@@ -320,22 +349,51 @@ mod tests {
     }
 
     #[test]
+    fn assistant_history_is_optimized_without_changing_original() {
+        let original = "A detailed repeated assistant explanation.\n\nA detailed repeated assistant explanation.";
+        let item = ResponseItem::Message {
+            id: None,
+            role: "assistant".to_owned(),
+            content: vec![ContentItem::OutputText {
+                text: original.to_owned(),
+            }],
+            end_turn: None,
+            phase: None,
+        };
+        let mut cache = OperatorInputCompressionCache::default();
+        let (direct, stats) = compress_operator_items_with_stats(vec![item.clone()], &standard());
+        let (cached, cached_stats) =
+            compress_operator_items_cached_with_stats(vec![item.clone()], &standard(), &mut cache);
+        assert_eq!(direct, cached);
+        assert_ne!(direct, vec![item]);
+        assert_eq!(stats.assistant_transformed_text_count, 1);
+        assert_eq!(cached_stats.assistant_transformed_text_count, 1);
+    }
+
+    #[test]
     fn compression_reports_actual_bytes_saved_in_both_paths() {
         let original = "Please update the documentation.\n\nPlease update the documentation.";
         let item = ResponseItem::Message {
             id: Some("submission-byte-accounting".to_owned()),
             role: "user".to_owned(),
-            content: vec![ContentItem::InputText { text: original.to_owned() }],
+            content: vec![ContentItem::InputText {
+                text: original.to_owned(),
+            }],
             end_turn: None,
             phase: None,
         };
         let mut cache = OperatorInputCompressionCache::default();
         let (_, direct) = compress_operator_items_with_stats(vec![item.clone()], &standard());
-        let (_, cold) = compress_operator_items_cached_with_stats(vec![item.clone()], &standard(), &mut cache);
-        let (_, warm) = compress_operator_items_cached_with_stats(vec![item], &standard(), &mut cache);
+        let (_, cold) =
+            compress_operator_items_cached_with_stats(vec![item.clone()], &standard(), &mut cache);
+        let (_, warm) =
+            compress_operator_items_cached_with_stats(vec![item], &standard(), &mut cache);
         for stats in [direct, cold, warm] {
             assert_eq!(stats.candidate_input_bytes, original.len());
-            assert_eq!(stats.candidate_output_bytes, compress_operator_text(original, &standard()).len());
+            assert_eq!(
+                stats.candidate_output_bytes,
+                compress_operator_text(original, &standard()).len()
+            );
             assert!(stats.candidate_output_bytes < stats.candidate_input_bytes);
         }
     }
@@ -476,11 +534,8 @@ mod tests {
         };
         let mut cache = OperatorInputCompressionCache::default();
 
-        let (_, first) = compress_operator_items_cached_with_stats(
-            vec![item.clone()],
-            &standard(),
-            &mut cache,
-        );
+        let (_, first) =
+            compress_operator_items_cached_with_stats(vec![item.clone()], &standard(), &mut cache);
         assert_eq!(first.input_item_count, 1);
         assert_eq!(first.candidate_text_count, 1);
         assert_eq!(first.transformed_text_count, 1);
@@ -514,8 +569,7 @@ mod tests {
 
         let standard_items =
             compress_operator_items_cached(vec![item.clone()], &standard(), &mut cache);
-        let aggressive_items =
-            compress_operator_items_cached(vec![item], &aggressive, &mut cache);
+        let aggressive_items = compress_operator_items_cached(vec![item], &aggressive, &mut cache);
 
         assert_eq!(standard_items, aggressive_items);
         assert_eq!(cache.test_counts(), (0, 2));
