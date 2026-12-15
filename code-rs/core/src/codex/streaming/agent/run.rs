@@ -259,7 +259,7 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
         // exactly once above, so ordinary requests must not append them again as
         // request-only extras.
         let compression_started = Instant::now();
-        let (turn_input, compression_stats): (
+        let (mut turn_input, mut compression_stats): (
             Vec<ResponseItem>,
             crate::operator_input_compression::OperatorInputCompressionStats,
         ) = if is_review_mode {
@@ -276,6 +276,11 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
                 &mut cache,
             )
         };
+        if !is_review_mode && sess.input_compression_config.enabled && sess.clone_rollout_recorder().is_some() {
+            crate::operator_input_compression::preview_large_historical_tool_outputs(
+                &mut turn_input, &format!("code:{}", sess.id), &mut compression_stats,
+            );
+        }
         let usage_note = {
             let state = crate::codex::lock_or_panic!(sess.state);
             state.token_usage_info.as_ref().map(|info| {
@@ -300,15 +305,16 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
             transformed_item_count: Some(compression_stats.transformed_text_count as u64),
             cache_hit_count: Some(compression_stats.cache_hit_count as u64),
             cache_miss_count: Some(compression_stats.cache_miss_count as u64),
-            truncated_item_count: None,
+            truncated_item_count: Some(compression_stats.large_tool_previews as u64),
             note: Some(format!(
-                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}; assistant_transformed_items={}; historical_tool_duplicates={}; historical_message_duplicates={}; {usage_note}",
+                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}; assistant_transformed_items={}; historical_tool_duplicates={}; historical_message_duplicates={}; large_tool_previews={}; {usage_note}",
                 sess.input_compression_config.aggressive,
                 compression_stats.candidate_input_bytes,
                 compression_stats.candidate_output_bytes,
                 compression_stats.assistant_transformed_text_count,
                 compression_stats.historical_tool_duplicates,
                 compression_stats.historical_message_duplicates,
+                compression_stats.large_tool_previews,
             )),
         });
 

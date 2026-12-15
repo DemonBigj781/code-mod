@@ -35,6 +35,7 @@ pub(crate) struct OperatorInputCompressionStats {
     pub(crate) candidate_text_count: usize,
     pub(crate) assistant_transformed_text_count: usize,
     pub(crate) historical_tool_duplicates: usize,
+    pub(crate) large_tool_previews: usize,
     pub(crate) historical_message_duplicates: usize,
     pub(crate) candidate_input_bytes: usize,
     pub(crate) candidate_output_bytes: usize,
@@ -320,6 +321,58 @@ fn deduplicate_historical_messages(
     }
 }
 
+// Only use this on persisted, non-review request copies. Keep the most recent
+// eight tool results intact, and preserve both ends of older large text results.
+pub(crate) fn preview_large_historical_tool_outputs(
+    items: &mut [ResponseItem],
+    session_ref: &str,
+    stats: &mut OperatorInputCompressionStats,
+) {
+    let mut recent = 0;
+    for item in items.iter_mut().rev() {
+        let (call_id, output) = match item {
+            ResponseItem::FunctionCallOutput { call_id, output }
+            | ResponseItem::CustomToolCallOutput {
+                call_id, output, ..
+            } => (call_id, output),
+            _ => continue,
+        };
+        recent += 1;
+        if recent <= 8 || output.success == Some(false) {
+            continue;
+        }
+        let Some(text) = output.text_content_mut() else {
+            continue;
+        };
+        if text.len() <= 32768 {
+            continue;
+        }
+        let request = serde_json::json!({"action":"get_tool_result","session_ref":session_ref,"call_id":call_id,"offset":0,"max_chars":16000});
+        let head: String = text.chars().take(2048).collect();
+        let tail: String = text
+            .chars()
+            .rev()
+            .take(2048)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        let preview = format!(
+            "{head}\n[Historical tool output abbreviated; original size {} bytes. Retrieve redacted pages using session_history with {request}; follow next_offset until null.]\n{tail}",
+            text.len()
+        );
+        if preview.len() >= text.len() {
+            continue;
+        }
+        stats.candidate_text_count += 1;
+        stats.candidate_input_bytes += text.len();
+        stats.candidate_output_bytes += preview.len();
+        stats.transformed_text_count += 1;
+        stats.large_tool_previews += 1;
+        *text = preview;
+    }
+}
+
 pub(crate) fn compress_operator_items_with_stats(
     mut items: Vec<ResponseItem>,
     config: &OperatorInputCompressionConfig,
@@ -447,6 +500,37 @@ mod tests {
             enabled: true,
             aggressive: false,
         }
+    }
+
+    #[test]
+    fn large_tool_preview_preserves_recent_results_and_recovery_reference() {
+        use code_protocol::models::FunctionCallOutputPayload;
+        let original: Vec<_> = (0..10)
+            .map(|i| ResponseItem::FunctionCallOutput {
+                call_id: format!("call-{i}"),
+                output: FunctionCallOutputPayload::from_text(format!(
+                    "{i}:{}:end",
+                    "α".repeat(20000)
+                )),
+            })
+            .collect();
+        let mut items = original.clone();
+        let mut stats = OperatorInputCompressionStats::default();
+        preview_large_historical_tool_outputs(&mut items, "code:session", &mut stats);
+        assert_eq!(stats.large_tool_previews, 2);
+        assert_eq!(items[2..], original[2..]);
+        let ResponseItem::FunctionCallOutput { call_id, output } = &items[0] else {
+            panic!("missing output")
+        };
+        assert_eq!(call_id, "call-0");
+        let preview = output.text_content().unwrap();
+        assert!(
+            preview.contains("get_tool_result")
+                && preview.contains("code:session")
+                && preview.contains("call-0")
+        );
+        assert!(preview.ends_with(":end"));
+        assert!(stats.candidate_output_bytes < stats.candidate_input_bytes);
     }
 
     #[test]
