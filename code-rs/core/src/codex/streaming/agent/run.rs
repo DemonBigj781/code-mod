@@ -278,7 +278,7 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
         };
         sess.emit_context_management(ContextManagementPayload {
             path: ContextManagementPath::OperatorInputCompression,
-            outcome: if sess.input_compression_config.enabled {
+            outcome: if compression_stats.transformed_text_count > 0 {
                 ContextManagementOutcome::Completed
             } else {
                 ContextManagementOutcome::Skipped
@@ -294,8 +294,10 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
             cache_miss_count: Some(compression_stats.cache_miss_count as u64),
             truncated_item_count: None,
             note: Some(format!(
-                "aggressive={}; review_mode={is_review_mode}",
+                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}",
                 sess.input_compression_config.aggressive,
+                compression_stats.candidate_input_bytes,
+                compression_stats.candidate_output_bytes,
             )),
         });
 
