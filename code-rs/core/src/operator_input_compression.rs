@@ -34,6 +34,7 @@ pub(crate) struct OperatorInputCompressionStats {
     pub(crate) input_item_count: usize,
     pub(crate) candidate_text_count: usize,
     pub(crate) assistant_transformed_text_count: usize,
+    pub(crate) historical_tool_duplicates: usize,
     pub(crate) candidate_input_bytes: usize,
     pub(crate) candidate_output_bytes: usize,
     pub(crate) transformed_text_count: usize,
@@ -223,6 +224,51 @@ fn compress_assistant_history(
     }
 }
 
+// Keep the newest tool result verbatim and retain the first full occurrence of
+// each exact historical result. Only request copies are changed; call IDs and
+// persisted history remain intact. Never rewrite structured or failed outputs.
+fn deduplicate_historical_tool_outputs(
+    items: &mut [ResponseItem],
+    stats: &mut OperatorInputCompressionStats,
+) {
+    let latest = items.iter().rposition(|item| {
+        matches!(
+            item,
+            ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+        )
+    });
+    let mut seen: HashMap<String, String> = HashMap::new();
+    for (index, item) in items.iter_mut().enumerate() {
+        let ResponseItem::FunctionCallOutput { call_id, output } = item else {
+            continue;
+        };
+        if output.success == Some(false) {
+            continue;
+        }
+        let Some(text) = output.text_content_mut() else {
+            continue;
+        };
+        if text.len() < 1024 || Some(index) == latest {
+            continue;
+        }
+        stats.candidate_text_count += 1;
+        stats.candidate_input_bytes += text.len();
+        if let Some(first) = seen.get(text) {
+            let reference = format!(
+                "[Exact duplicate of earlier function output with call_id={first}; original output retained in session history.] "
+            );
+            if reference.len() < text.len() {
+                *text = reference;
+                stats.historical_tool_duplicates += 1;
+                stats.transformed_text_count += 1;
+            }
+        } else {
+            seen.insert(text.clone(), call_id.clone());
+        }
+        stats.candidate_output_bytes += text.len();
+    }
+}
+
 pub(crate) fn compress_operator_items_with_stats(
     mut items: Vec<ResponseItem>,
     config: &OperatorInputCompressionConfig,
@@ -264,6 +310,7 @@ pub(crate) fn compress_operator_items_with_stats(
         }
     }
 
+    deduplicate_historical_tool_outputs(&mut items, &mut stats);
     (items, stats)
 }
 
@@ -334,6 +381,7 @@ pub(crate) fn compress_operator_items_cached_with_stats(
         }
     }
 
+    deduplicate_historical_tool_outputs(&mut items, &mut stats);
     (items, stats)
 }
 
@@ -346,6 +394,26 @@ mod tests {
             enabled: true,
             aggressive: false,
         }
+    }
+
+    #[test]
+    fn historical_tool_duplicates_keep_call_ids_and_first_full_result() {
+        use code_protocol::models::FunctionCallOutputPayload;
+        let text = "identical historical tool result ".repeat(100);
+        let make = |id: &str| ResponseItem::FunctionCallOutput {
+            call_id: id.to_owned(),
+            output: FunctionCallOutputPayload::from_text(text.clone()),
+        };
+        let original = vec![make("first"), make("second"), make("latest")];
+        let (optimized, stats) = compress_operator_items_with_stats(original.clone(), &standard());
+        assert_eq!(optimized[0], original[0]);
+        assert_eq!(optimized[2], original[2]);
+        let ResponseItem::FunctionCallOutput { call_id, output } = &optimized[1] else {
+            panic!("missing tool result")
+        };
+        assert_eq!(call_id, "second");
+        assert!(output.text_content().unwrap().contains("first"));
+        assert_eq!(stats.historical_tool_duplicates, 1);
     }
 
     #[test]
