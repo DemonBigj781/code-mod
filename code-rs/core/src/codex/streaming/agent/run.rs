@@ -302,12 +302,13 @@ pub(super) async fn run_agent(sess: Arc<Session>, turn_context: Arc<TurnContext>
             cache_miss_count: Some(compression_stats.cache_miss_count as u64),
             truncated_item_count: None,
             note: Some(format!(
-                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}; assistant_transformed_items={}; historical_tool_duplicates={}; {usage_note}",
+                "aggressive={}; review_mode={is_review_mode}; candidate_input_bytes={}; candidate_output_bytes={}; assistant_transformed_items={}; historical_tool_duplicates={}; historical_message_duplicates={}; {usage_note}",
                 sess.input_compression_config.aggressive,
                 compression_stats.candidate_input_bytes,
                 compression_stats.candidate_output_bytes,
                 compression_stats.assistant_transformed_text_count,
                 compression_stats.historical_tool_duplicates,
+                compression_stats.historical_message_duplicates,
             )),
         });
 

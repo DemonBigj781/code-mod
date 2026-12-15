@@ -35,6 +35,7 @@ pub(crate) struct OperatorInputCompressionStats {
     pub(crate) candidate_text_count: usize,
     pub(crate) assistant_transformed_text_count: usize,
     pub(crate) historical_tool_duplicates: usize,
+    pub(crate) historical_message_duplicates: usize,
     pub(crate) candidate_input_bytes: usize,
     pub(crate) candidate_output_bytes: usize,
     pub(crate) transformed_text_count: usize,
@@ -269,6 +270,56 @@ fn deduplicate_historical_tool_outputs(
     }
 }
 
+// Only exact, single-text assistant messages are eligible. Keep the latest
+// assistant response, all user instructions, and all message metadata intact.
+fn deduplicate_historical_messages(
+    items: &mut [ResponseItem],
+    stats: &mut OperatorInputCompressionStats,
+) {
+    let latest = items.iter().rposition(
+        |item| matches!(item, ResponseItem::Message { role, .. } if role == "assistant"),
+    );
+    let mut seen = HashMap::new();
+    for (index, item) in items.iter_mut().enumerate() {
+        let ResponseItem::Message {
+            role,
+            content,
+            phase,
+            end_turn,
+            ..
+        } = item
+        else {
+            continue;
+        };
+        if role != "assistant" || Some(index) == latest {
+            continue;
+        }
+        let [ContentItem::OutputText { text }] = content.as_mut_slice() else {
+            continue;
+        };
+        if text.len() < 1024 {
+            continue;
+        }
+        let key = (text.clone(), format!("{phase:?}"), *end_turn);
+        if let Some(first) = seen.get(&key) {
+            let reference = format!(
+                "[Exact duplicate of earlier assistant message at conversation item {}; full text retained in that item and session history.]",
+                first
+            );
+            if reference.len() < text.len() {
+                stats.candidate_text_count += 1;
+                stats.candidate_input_bytes += text.len();
+                *text = reference;
+                stats.candidate_output_bytes += text.len();
+                stats.historical_message_duplicates += 1;
+                stats.transformed_text_count += 1;
+            }
+        } else {
+            seen.insert(key, index + 1);
+        }
+    }
+}
+
 pub(crate) fn compress_operator_items_with_stats(
     mut items: Vec<ResponseItem>,
     config: &OperatorInputCompressionConfig,
@@ -310,6 +361,7 @@ pub(crate) fn compress_operator_items_with_stats(
         }
     }
 
+    deduplicate_historical_messages(&mut items, &mut stats);
     deduplicate_historical_tool_outputs(&mut items, &mut stats);
     (items, stats)
 }
@@ -381,6 +433,7 @@ pub(crate) fn compress_operator_items_cached_with_stats(
         }
     }
 
+    deduplicate_historical_messages(&mut items, &mut stats);
     deduplicate_historical_tool_outputs(&mut items, &mut stats);
     (items, stats)
 }
@@ -394,6 +447,40 @@ mod tests {
             enabled: true,
             aggressive: false,
         }
+    }
+
+    #[test]
+    fn historical_assistant_duplicates_preserve_latest_and_user_instructions() {
+        let text = "A complete historical explanation with exact details. ".repeat(100);
+        let make = |role: &str| ResponseItem::Message {
+            id: None,
+            role: role.to_owned(),
+            content: vec![if role == "assistant" {
+                ContentItem::OutputText { text: text.clone() }
+            } else {
+                ContentItem::InputText { text: text.clone() }
+            }],
+            end_turn: None,
+            phase: None,
+        };
+        let original = vec![
+            make("assistant"),
+            make("user"),
+            make("assistant"),
+            make("user"),
+            make("assistant"),
+        ];
+        let (direct, stats) = compress_operator_items_with_stats(original.clone(), &standard());
+        let mut cache = OperatorInputCompressionCache::default();
+        let (cached, cached_stats) =
+            compress_operator_items_cached_with_stats(original.clone(), &standard(), &mut cache);
+        assert_eq!(direct, cached);
+        for index in [0, 1, 3, 4] {
+            assert_eq!(direct[index], original[index]);
+        }
+        assert_ne!(direct[2], original[2]);
+        assert_eq!(stats.historical_message_duplicates, 1);
+        assert_eq!(cached_stats.historical_message_duplicates, 1);
     }
 
     #[test]
