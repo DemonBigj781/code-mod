@@ -209,3 +209,11 @@ CARGO_BUILD_JOBS=1 cargo build -j1 -p code-cli --no-default-features
 ```bash
 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 ./build-fast.sh
 ```
+
+## Licensing
+
+Code Mod changes first published on or after this licensing update are covered by
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE-MITNC) where the project holds the rights
+needed to apply it. Upstream code, third-party material, and previously released
+copies retain their existing license terms. See [LICENSE](LICENSE) for the
+upstream Apache 2.0 license and copyright notice.
